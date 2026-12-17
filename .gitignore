@@ -13,6 +13,9 @@ cdk/.venv/
 # Streamlit secrets — NEVER commit
 streamlit_app/.streamlit/secrets.toml
 
+# Environment files — NEVER commit
+.env
+
 # Logs and runtime files
 logs/
 *.log
