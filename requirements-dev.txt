@@ -1,0 +1,5 @@
+# Local development and tests only. Not used by Lambda or Streamlit Cloud.
+-r cdk/requirements.txt
+-r streamlit_app/requirements.txt
+boto3[crt]
+pytest>=8

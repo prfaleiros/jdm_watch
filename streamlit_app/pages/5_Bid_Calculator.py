@@ -191,7 +191,8 @@ with st.form("bid_calc"):
 
     st.subheader("Custom Profit Range")
     st.caption(
-        "The Fast/Standard/Patient tiers below are fixed to your default ROI% and $50 floor — "
+        "The Fast/Standard/Patient tiers below are fixed to your default ROI% and "
+        f"\\${float(cfg.get('min_profit_usd', 0)):,.0f} floor — "
         "handy as a reference, but they can undersell what's actually acceptable on a cheap "
         "piece. Set your own min/max here to see the real bid spread."
     )
