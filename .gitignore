@@ -24,7 +24,7 @@ streamlit_app/nohup.out
 .streamlit_app.pid
 
 # Local photos (S3 is the source of truth)
-photos/
+/photos/
 
 # Claude Code
 .claude/settings.local.json
