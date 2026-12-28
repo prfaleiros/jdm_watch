@@ -31,12 +31,12 @@ Don't push the LLC/sales-tax-permit angle; Paulo knows and is deliberately defer
   `thumbnail_url` at all until 2026-08-19). `2_Watch.py` and `7_Offer_Analyzer.py`'s headers
   render it inline via `st.image(watch["thumbnail_url"])` when present.
 
-## Pricing model (as of 2026-08)
+## Pricing model (as of 2026-12)
 
 Profit target per tier = `max(cost_basis × roi_pct, min_profit_usd)`.
 
 - ROI targets: Fast 20%, Standard 33%, Patient 50% (`target_roi_pct_*` in config.json)
-- Minimum profit floor: **$50** after all costs (`min_profit_usd`) — protects cheap pieces
+- Minimum profit floor: **$70** after all costs (raised from $50 on 2026-12-28) (`min_profit_usd`) — protects cheap pieces
   from being priced/bid below viable margin, and flags when ad spend eats too far into a
   thin-margin listing. Applied in both `forward_price()` (listing price) and
   `backward_max_bid()` (bid calculator — the more conservative of the ROI or floor constraint
@@ -52,8 +52,17 @@ Profit target per tier = `max(cost_basis × roi_pct, min_profit_usd)`.
   Streamlit Cloud) and loads config via `GET /config`, falling back to the repo's config.json
   with a warning. `forward_price()` returns `prices: {platform: price}` per tier (plus legacy
   `ebay_price`/`reddit_price`). `direct`/`other` stay selectable on old sale records only.
-- Shipping: free USPS domestic (absorbed as $6 flat cost); international transitioning to a
-  flat $40 rate via UPS Worldwide Expedited with limited destinations.
+- **Sales channel priority: eBay.** Build new listing/sales features for eBay only. Chrono24 is
+  slow, Facebook Marketplace is full of scammers, and Reddit is hostile without a transaction
+  history; they stay selectable but get no new features.
+- Shipping to buyers: free USPS domestic (absorbed as $6 flat cost). International buyer
+  shipping is quoted from weight/size per sale; there is **no flat international rate** (an
+  old "flat $40 UPS" line was removed from listing copy in 2026-12).
+- **Import costs come from the Buyee shipment invoice, not config.** Config holds defaults for
+  estimates only: Buyee service fee ¥500 (always charged) + inspection plan ¥500 (varies by
+  plan/purchase mode); international shipping varies with weight; DHL charges a ¥1,200
+  customs clearance fee per package. Import duty is **12.5%** since 2026-11-30 (`customs_rate`;
+  it was 15% before, so older records legitimately show the old rate).
 - Full fee/config schema lives in `config/config.json` — read it directly rather than
   trusting a stale summary.
 
@@ -119,7 +128,7 @@ instead of canned reports; excludes `is_personal` watches from all financial cal
   overrides the fixed Fast/Standard/Patient tiers for one calculation, via a new
   `custom_profit_targets: {"min": x, "max": y}` param on `backward_max_bid()` /
   `POST /pricing/max-bid` (both keys optional, additive — doesn't touch the existing tiers).
-  Added because the fixed tiers are dominated by the $50 floor on cheap watches and can
+  Added because the fixed tiers are dominated by the min-profit floor on cheap watches and can
   undersell what's actually acceptable.
 - **Market Research** — free-text watch description → Claude (`claude-sonnet-5`, not Opus;
   this is extraction/synthesis, not hard reasoning) searches eBay/Chrono24/Reddit live via the
