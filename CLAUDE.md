@@ -30,6 +30,15 @@ Don't push the LLC/sales-tax-permit angle; Paulo knows and is deliberately defer
   read path for a watch record gets added, remember it too (`watches/get` had no
   `thumbnail_url` at all until 2026-08-19). `2_Watch.py` and `7_Offer_Analyzer.py`'s headers
   render it inline via `st.image(watch["thumbnail_url"])` when present.
+- **Photo order (2026-12):** `photo_order` on the watch record lists S3 keys in display order;
+  photo 1 is the **lead**, and the lead is always the `thumbnail_key` (`api.set_photo_order`
+  writes both). Keys missing from `photo_order` (new uploads, older records) follow by filename,
+  and before any order is saved the existing thumbnail leads — see
+  `lambdas/shared/python/photos.py`. The listing report returns photos in this order, so eBay
+  Drafts' first photo is the lead. `DELETE /watches/{id}/photos?key=...` deletes from S3 for
+  good (Photos tab asks to confirm) and promotes the next photo if the lead was deleted.
+  Re-uploading into a filled slot replaces that file in place. Upload URLs must be requested
+  with the file's real `content_type`, or S3 rejects the signed PUT.
 
 ## Pricing model (as of 2026-12)
 

@@ -3,6 +3,7 @@ import boto3
 from db import get_item, api_response
 from config import load_config
 from pricing import forward_price
+from photos import list_photo_keys, ordered_keys
 
 
 def handler(event, context):
@@ -114,18 +115,22 @@ def handler(event, context):
         "• 14-day returns accepted. Buyer pays return shipping.",
     ]
 
-    # ── Photo presigned URLs ──────────────────────────────────────────────────
+    # ── Photo presigned URLs, in display order (first = lead) ─────────────────
     photos_bucket = os.environ.get("PHOTOS_BUCKET", "")
     s3 = boto3.client("s3")
     photo_urls = []
     if photos_bucket:
         try:
-            resp = s3.list_objects_v2(Bucket=photos_bucket, Prefix=f"photos/{watch_id}/")
-            for obj in resp.get("Contents", []):
+            keys = ordered_keys(
+                list_photo_keys(s3, photos_bucket, watch_id),
+                watch.get("photo_order"),
+                watch.get("thumbnail_key", ""),
+            )
+            for key in keys:
                 url = s3.generate_presigned_url("get_object", Params={
-                    "Bucket": photos_bucket, "Key": obj["Key"]
+                    "Bucket": photos_bucket, "Key": key
                 }, ExpiresIn=86400)
-                photo_urls.append({"key": obj["Key"], "url": url})
+                photo_urls.append({"key": key, "url": url})
         except Exception:
             pass
 

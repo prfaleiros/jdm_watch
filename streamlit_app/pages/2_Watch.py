@@ -12,6 +12,7 @@ from constants import (
 import fees
 from logger import log
 from watch_picker import watch_picker, reset_picker
+import photo_manager as pm
 
 
 # ── Pitch generation (Streamlit-side Claude call) ──────────────────────────────
@@ -391,8 +392,9 @@ with tab_edit:
                         ext      = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else "jpg"
                         filename = f"lookup_{i + 1:02d}.{ext}"
                         try:
-                            upload_url = api.get_upload_url(watch_id, filename)
-                            api.upload_photo(upload_url, f.getvalue(), f.type or "image/jpeg")
+                            ctype = f.type or "image/jpeg"
+                            upload_url = api.get_upload_url(watch_id, filename, ctype)
+                            api.upload_photo(upload_url, f.getvalue(), ctype)
                             s3_key = f"photos/{watch_id}/{filename}"
                             uploaded_keys.append(s3_key)
                             log.info("lookup photo uploaded: %s", s3_key)
@@ -933,100 +935,190 @@ with tab_costs:
 # ── Photos ────────────────────────────────────────────────────────────────────
 
 with tab_photos:
-    # Display existing photos (via listing report)
+    st.caption(
+        "Photo 1 is the lead: it's the inventory thumbnail and the first photo in eBay exports."
+    )
     try:
         report = api.get_listing_report(watch_id)
-        existing_photos = report.get("photos", [])
-    except Exception:
-        existing_photos = []
+        existing_photos = report.get("photos", [])     # already in display order
+    except Exception as e:
+        existing_photos = None
+        st.error(f"Could not load photos: {e}")
+
+    photo_keys = [p["key"] for p in existing_photos or []]
+    photo_names = [pm.filename(k) for k in photo_keys]
+    pending_key = f"photo_delete_pending_{watch_id}"
+    editor_key = f"photo_editor_{watch_id}"
 
     if existing_photos:
-        current_thumb = watch.get("thumbnail_key", "")
-        st.subheader(f"Uploaded Photos ({len(existing_photos)})")
+        st.subheader(f"Photos ({len(existing_photos)})")
         cols = st.columns(3)
-        sorted_photos = sorted(existing_photos, key=lambda p: p["key"])
-        for i, photo in enumerate(sorted_photos):
+        for i, photo in enumerate(existing_photos):
             with cols[i % 3]:
-                filename = photo["key"].split("/")[-1]
-                is_thumb  = photo["key"] == current_thumb
-                caption   = f"{'⭐ ' if is_thumb else ''}{filename}"
-                st.image(photo["url"], caption=caption, width='stretch')
+                lead = "⭐ Lead · " if i == 0 else ""
+                st.image(photo["url"], caption=f"{i + 1}. {lead}{photo_names[i]}", width='stretch')
 
-        # ── Thumbnail picker ──────────────────────────────────────────────────
+        if watch.get("thumbnail_key", "") != photo_keys[0]:
+            st.info("The inventory thumbnail isn't photo 1.")
+            if st.button("Use photo 1 as the thumbnail", key="sync_thumb_btn"):
+                api.set_photo_order(watch_id, photo_keys)
+                st.cache_data.clear()
+                st.rerun()
+
+        # ── Arrange and delete ────────────────────────────────────────────────
         st.divider()
-        st.subheader("Thumbnail")
-        st.caption("The thumbnail shows in the inventory list for quick visual identification.")
-        photo_keys  = [p["key"] for p in sorted_photos]
-        photo_names = [k.split("/")[-1] for k in photo_keys]
-        thumb_opts  = ["— none —"] + photo_names
-        current_idx = 0
-        if current_thumb:
-            thumb_name = current_thumb.split("/")[-1]
-            if thumb_name in photo_names:
-                current_idx = photo_names.index(thumb_name) + 1
-        new_thumb_sel = st.selectbox("Thumbnail photo", thumb_opts, index=current_idx,
-                                     key="thumb_picker")
-        if st.button("Set thumbnail", key="set_thumb_btn"):
-            if new_thumb_sel == "— none —":
-                api.update_watch(watch_id, {"thumbnail_key": ""})
+        st.subheader("Arrange and delete")
+        st.caption(
+            "Type a new position to move a photo (1 makes it the lead), tick Delete to remove "
+            "it, then save. Deleting asks for confirmation."
+        )
+        table = pd.DataFrame({
+            "Photo": [p["url"] for p in existing_photos],
+            "File": photo_names,
+            "Position": list(range(1, len(existing_photos) + 1)),
+            "Delete": [False] * len(existing_photos),
+        })
+        edited = st.data_editor(
+            table,
+            key=editor_key,
+            hide_index=True,
+            width='stretch',
+            disabled=["Photo", "File"],
+            column_config={
+                "Photo": st.column_config.ImageColumn("Photo", width="small"),
+                "File": st.column_config.TextColumn("File"),
+                "Position": st.column_config.NumberColumn(
+                    "Position", min_value=1, max_value=len(existing_photos), step=1, format="%d",
+                ),
+                "Delete": st.column_config.CheckboxColumn("Delete"),
+            },
+        )
+
+        if st.button("Save photo changes", type="primary", key="save_photos_btn"):
+            positions = dict(zip(photo_keys, edited["Position"].tolist()))
+            to_delete = {k for k, d in zip(photo_keys, edited["Delete"].tolist()) if d}
+            new_order, deletions = pm.plan_changes(photo_keys, positions, to_delete)
+            if deletions:
+                st.session_state[pending_key] = {"order": new_order, "delete": deletions}
+            elif new_order != photo_keys:
+                try:
+                    api.set_photo_order(watch_id, new_order)
+                    st.session_state.pop(editor_key, None)
+                    st.cache_data.clear()
+                    log.info("photo order saved for %s", watch_id)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not save the order: {e}")
             else:
-                idx = photo_names.index(new_thumb_sel)
-                api.update_watch(watch_id, {"thumbnail_key": photo_keys[idx]})
-            st.cache_data.clear()
-            st.success("Thumbnail updated.")
-            log.info("thumbnail set for %s → %s", watch_id, new_thumb_sel)
-            st.rerun()
-    else:
+                st.info("Nothing to save.")
+
+        pending = st.session_state.get(pending_key)
+        if pending:
+            names = ", ".join(pm.filename(k) for k in pending["delete"])
+            st.warning(
+                f"Delete {len(pending['delete'])} photo(s) for good: **{names}**? "
+                "They can't be recovered."
+            )
+            d1, d2 = st.columns(2)
+            if d1.button("Delete photos", type="primary", key="confirm_photo_delete"):
+                failed = []
+                for key in pending["delete"]:
+                    try:
+                        api.delete_photo(watch_id, key)
+                    except Exception as e:
+                        failed.append(f"{pm.filename(key)}: {e}")
+                try:
+                    remaining = api.get_listing_report(watch_id).get("photos", [])
+                    remaining_keys = {p["key"] for p in remaining}
+                    order = [k for k in pending["order"] if k in remaining_keys]
+                    order += [p["key"] for p in remaining if p["key"] not in order]
+                    api.set_photo_order(watch_id, order)
+                except Exception as e:
+                    failed.append(f"saving the new order: {e}")
+                st.session_state.pop(pending_key, None)
+                st.session_state.pop(editor_key, None)
+                st.cache_data.clear()
+                if failed:
+                    st.error("Some changes failed:\n\n" + "\n\n".join(failed))
+                else:
+                    st.rerun()
+            if d2.button("Cancel", key="cancel_photo_delete"):
+                st.session_state.pop(pending_key, None)
+                st.rerun()
+    elif existing_photos is not None:
         st.info("No photos uploaded yet.")
 
+    # ── Upload ────────────────────────────────────────────────────────────────
     st.divider()
-    st.subheader("Upload Photos")
-    st.caption("Files are uploaded directly to S3 via presigned URLs. JPEG recommended.")
+    st.subheader("Upload photos")
+    st.caption(
+        "Pick a slot for each file. A slot that already has a photo is replaced and keeps its "
+        "position; new photos go after the ones you've arranged."
+    )
 
+    upload_round = st.session_state.setdefault(f"photo_upload_round_{watch_id}", 0)
     uploaded_files = st.file_uploader(
         "Select files",
         accept_multiple_files=True,
-        type=["jpg", "jpeg", "png"],
-        key="photo_uploader",
+        type=["jpg", "jpeg", "png", "webp"],
+        key=f"photo_uploader_{watch_id}_{upload_round}",
     )
 
     if uploaded_files:
-        st.write("Assign a slot to each file:")
-        slot_map = {}
+        slot_options = PHOTO_SLOTS + ["custom…"]
+        suggested = pm.default_slots(PHOTO_SLOTS, photo_keys, len(uploaded_files))
+        targets = {}
         for i, f in enumerate(uploaded_files):
-            row_c1, row_c2, row_c3 = st.columns([2, 2, 1])
+            row_c1, row_c2, row_c3 = st.columns([2, 2, 2])
             row_c1.write(f"📎 {f.name}")
-            default_slot_idx = min(i, len(PHOTO_SLOTS) - 1)
             slot_choice = row_c2.selectbox(
-                "Slot",
-                PHOTO_SLOTS + ["custom…"],
-                index=default_slot_idx,
-                key=f"slot_{i}",
-                label_visibility="collapsed",
+                "Slot", slot_options, index=slot_options.index(suggested[i]),
+                key=f"slot_{upload_round}_{i}", label_visibility="collapsed",
             )
             if slot_choice == "custom…":
-                custom_name = row_c3.text_input("Name", key=f"custom_{i}", label_visibility="collapsed")
-                slot_map[f.name] = custom_name.strip() or f"custom_{i:02d}"
+                custom = row_c3.text_input(
+                    "Name", key=f"custom_{upload_round}_{i}", label_visibility="collapsed",
+                    placeholder="e.g. 09_lume",
+                )
+                slot = "".join(ch for ch in custom.strip() if ch.isalnum() or ch in "_-") or f"custom_{i + 1:02d}"
             else:
-                slot_map[f.name] = slot_choice
+                slot = slot_choice
+            target = pm.upload_filename(slot, f.name, photo_keys)
+            targets[i] = target
+            if target in photo_names:
+                row_c3.caption(f"Replaces {target}")
 
-        if st.button("Upload All", type="primary"):
+        clashes = sorted({t for t in targets.values() if list(targets.values()).count(t) > 1})
+        if clashes:
+            st.error(f"Two files are going to the same slot: {', '.join(clashes)}. Pick different slots.")
+
+        if st.button("Upload all", type="primary", disabled=bool(clashes)):
             progress = st.progress(0, text="Uploading…")
             errors = []
             for i, f in enumerate(uploaded_files):
-                slot = slot_map[f.name]
-                ext = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else "jpg"
-                filename = f"{slot}.{ext}"
+                target = targets[i]
+                ctype = f.type or "image/jpeg"
                 try:
-                    upload_url = api.get_upload_url(watch_id, filename)
-                    api.upload_photo(upload_url, f.getvalue(), f.type or "image/jpeg")
-                    st.success(f"✓ {filename}")
+                    upload_url = api.get_upload_url(watch_id, target, ctype)
+                    api.upload_photo(upload_url, f.getvalue(), ctype)
                 except Exception as e:
-                    st.error(f"✗ {filename}: {e}")
-                    errors.append(filename)
-                progress.progress((i + 1) / len(uploaded_files), text=f"Uploading {filename}…")
+                    errors.append(f"{target}: {e}")
+                progress.progress((i + 1) / len(uploaded_files), text=f"Uploading {target}…")
             progress.empty()
-            if not errors:
+            # First photos for this watch: make the lead the inventory thumbnail right away.
+            if not watch.get("thumbnail_key"):
+                try:
+                    ordered = [p["key"] for p in api.get_listing_report(watch_id).get("photos", [])]
+                    if ordered:
+                        api.set_photo_order(watch_id, ordered)
+                except Exception as e:
+                    errors.append(f"setting the thumbnail: {e}")
+            st.cache_data.clear()
+            if errors:
+                st.error("Some uploads failed:\n\n" + "\n\n".join(errors))
+            else:
+                st.session_state[f"photo_upload_round_{watch_id}"] = upload_round + 1
+                st.session_state.pop(editor_key, None)
                 st.rerun()
 
 

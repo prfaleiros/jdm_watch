@@ -89,6 +89,7 @@ class WatchBusinessStack(Stack):
         pricing_backward = make_fn("PricingBackward", "pricing/backward")
         report_listing   = make_fn("ReportListing",   "reports/listing")
         photo_presign    = make_fn("PhotoPresign",     "photos/presign")
+        photo_delete     = make_fn("PhotoDelete",      "photos/delete")
         sale_close       = make_fn("SaleClose",        "sales/close")
         config_get       = make_fn("ConfigGet",        "config/get")
         photos_bucket.grant_put(photo_presign)
@@ -96,6 +97,8 @@ class WatchBusinessStack(Stack):
         photos_bucket.grant_read(report_listing)
         photos_bucket.grant_read(watch_list)   # presigned GET URLs for thumbnails
         photos_bucket.grant_read(watch_get)    # presigned GET URL for thumbnail on Watch detail
+        photos_bucket.grant_read(photo_delete)    # list remaining photos to pick the new lead
+        photos_bucket.grant_delete(photo_delete)
 
         # --- API Gateway ---
         api = apigw.RestApi(self, "WatchApi",
@@ -132,6 +135,7 @@ class WatchBusinessStack(Stack):
         watch.add_resource("pricing").add_method("GET", apigw.LambdaIntegration(pricing_forward), api_key_required=ak)
         watch.add_resource("listing-report").add_method("GET", apigw.LambdaIntegration(report_listing), api_key_required=ak)
         watch.add_resource("upload-url").add_method("GET", apigw.LambdaIntegration(photo_presign), api_key_required=ak)
+        watch.add_resource("photos").add_method("DELETE", apigw.LambdaIntegration(photo_delete), api_key_required=ak)
         watch.add_resource("close").add_method("POST", apigw.LambdaIntegration(sale_close), api_key_required=ak)
 
         shipments = api.root.add_resource("shipments")

@@ -102,11 +102,13 @@ def get_listing_report(watch_id: str) -> dict:
     return r.json()
 
 
-def get_upload_url(watch_id: str, filename: str) -> str:
+def get_upload_url(watch_id: str, filename: str, content_type: str = "image/jpeg") -> str:
+    """Presigned PUT URL. content_type must match the Content-Type sent with the upload,
+    or S3 rejects the signature (PNG uploads used to fail this way)."""
     r = requests.get(
         _url(f"watches/{watch_id}/upload-url"),
         headers=_get_headers(),
-        params={"filename": filename},
+        params={"filename": filename, "content_type": content_type},
     )
     _raise(r, f"get_upload_url({watch_id})")
     return r.json()["upload_url"]
@@ -120,6 +122,19 @@ def upload_photo(presigned_url: str, file_bytes: bytes, content_type: str = "ima
     except requests.HTTPError:
         log.error("upload_photo failed HTTP %s", r.status_code)
         raise
+
+
+def delete_photo(watch_id: str, key: str) -> dict:
+    """Delete one photo for good. Returns the new photo order and thumbnail."""
+    r = requests.delete(_url(f"watches/{watch_id}/photos"), headers=_get_headers(), params={"key": key})
+    _raise(r, f"delete_photo({watch_id})")
+    log.info("delete_photo(%s) %s", watch_id, key)
+    return r.json()
+
+
+def set_photo_order(watch_id: str, keys: list) -> dict:
+    """Save the photo order. The first photo is the lead, so it also becomes the thumbnail."""
+    return update_watch(watch_id, {"photo_order": keys, "thumbnail_key": keys[0] if keys else ""})
 
 
 def close_sale(watch_id: str, payload: dict) -> dict:
