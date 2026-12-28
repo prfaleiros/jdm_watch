@@ -3,6 +3,7 @@ from models import now_iso
 from db import get_item, update_fields, api_response
 from config import load_config
 from costs import recalc_landed, recalc_profit, total_cost_basis
+from photos import is_watch_photo_key
 
 
 # Fields that can be directly updated (not derived)
@@ -18,8 +19,22 @@ EDITABLE_FIELDS = {
     "is_personal", "notes", "total_labor_hours", "feature_pitch",
     "water_resistance", "movement_type", "crystal_type",
     "jewel_count", "bracelet_material", "power_reserve",
-    "thumbnail_key",
+    "thumbnail_key", "photo_order",
 }
+
+
+def _photo_field_error(watch_id: str, updates: dict) -> str | None:
+    """Photo fields must point at this watch's own photos (thumbnail may be cleared)."""
+    order = updates.get("photo_order")
+    if "photo_order" in updates:
+        if not isinstance(order, list) or not all(is_watch_photo_key(watch_id, k) for k in order):
+            return "photo_order must be a list of this watch's photo keys"
+        if len(set(order)) != len(order):
+            return "photo_order has duplicate keys"
+    thumb = updates.get("thumbnail_key")
+    if "thumbnail_key" in updates and thumb != "" and not is_watch_photo_key(watch_id, thumb):
+        return "thumbnail_key must be one of this watch's photo keys"
+    return None
 
 
 def handler(event, context):
@@ -33,6 +48,9 @@ def handler(event, context):
     updates = {k: v for k, v in body.items() if k in EDITABLE_FIELDS}
     if not updates:
         return api_response(400, {"error": "No valid fields to update"})
+    photo_error = _photo_field_error(watch_id, updates)
+    if photo_error:
+        return api_response(400, {"error": photo_error})
 
     cfg = load_config()
 
