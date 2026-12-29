@@ -21,6 +21,14 @@ def _safe_float(val, default: float = 0.0) -> float:
         return default
 
 
+def auction_usd(watch: dict) -> float:
+    """USD cost of the auction win: the actual card charge when recorded, else the entered
+    (usually rate-estimated) price. A charge of 0 or bad text counts as "not recorded", so it
+    can never wipe out the auction price."""
+    charged = _safe_float(watch.get("auction_charged_usd"))
+    return charged if charged > 0 else _safe_float(watch.get("auction_price_usd"))
+
+
 def buyee_fees_usd(watch: dict) -> float:
     """USD cost of Buyee platform+inspection+domestic-shipping fees (combined, matching how
     they're already summed on the JPY side).
@@ -40,23 +48,25 @@ def buyee_fees_usd(watch: dict) -> float:
         + _safe_float(watch.get("buyee_inspection_jpy"))
         + _safe_float(watch.get("domestic_shipping_jpy"))
     )
-    auction = _safe_float(watch.get("auction_price_usd"))
+    auction = auction_usd(watch)
     auction_jpy = _safe_float(watch.get("auction_price_jpy"))
     jpy_rate = auction / auction_jpy if auction_jpy and auction else 0.0
     return round(buyee_jpy * jpy_rate, 2) if jpy_rate else 0.0
 
 
 def recalc_landed(watch: dict) -> float:
-    """Pure acquisition cost: auction + customs + intl shipping + Buyee fees (USD).
+    """Pure acquisition cost: auction + customs duty + customs clearance + intl shipping +
+    Buyee fees (USD).
 
     Does NOT include any ADDCOST amounts (parts/repairs/ads) — those live in
     total_presale_costs_usd / total_additional_costs_usd instead. See total_cost_basis().
     """
-    auction = _safe_float(watch.get("auction_price_usd"))
+    auction = auction_usd(watch)
     customs = _safe_float(watch.get("customs_duty_usd"))
+    clearance = _safe_float(watch.get("customs_clearance_usd"))
     intl = _safe_float(watch.get("intl_shipping_usd"))
     buyee_usd = buyee_fees_usd(watch)
-    return round(auction + customs + intl + buyee_usd, 2)
+    return round(auction + customs + clearance + intl + buyee_usd, 2)
 
 
 def split_addcost_totals(addcost_items: list) -> tuple[float, float]:

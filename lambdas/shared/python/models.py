@@ -7,6 +7,24 @@ VALID_STATUSES = [
     "listed", "sold", "shipped",
 ]
 
+# Optional fields limited to a fixed set of values. Blank/None means "not recorded".
+FIELD_CHOICES = {
+    "box_papers": ("none", "box", "full_set"),
+    "fx_rate_source": ("actual", "estimate"),
+}
+
+
+def watch_field_error(data: dict) -> str | None:
+    """Message for the first limited field holding an unsupported value, else None."""
+    for field, choices in FIELD_CHOICES.items():
+        value = data.get(field)
+        if value not in (None, "") and value not in choices:
+            return f"{field} must be one of: {', '.join(choices)}"
+    month = data.get("production_month")
+    if month not in (None, "") and month not in range(1, 13):
+        return "production_month must be a number from 1 to 12"
+    return None
+
 
 def new_id():
     return str(uuid.uuid4())[:8]
@@ -49,9 +67,25 @@ def watch_item(data: dict) -> dict:
         "jewel_count": data.get("jewel_count"),
         "power_reserve": data.get("power_reserve", ""),
         "water_resistance": data.get("water_resistance", ""),
+        "caliber": data.get("caliber", ""),
+        "case_code": data.get("case_code", ""),
+        "case_shape": data.get("case_shape", ""),
+        "bracelet_type": data.get("bracelet_type", ""),
+        "wrist_size_cm": data.get("wrist_size_cm"),
+        "spare_links": data.get("spare_links"),  # count
+        "production_year": data.get("production_year"),
+        "production_month": data.get("production_month"),
+        "box_papers": data.get("box_papers", ""),  # see FIELD_CHOICES
+        "list_price_usd": data.get("list_price_usd"),
         # purchase costs
         "auction_price_jpy": data.get("auction_price_jpy"),
         "auction_price_usd": data.get("auction_price_usd"),
+        # Actual USD card charge for the auction win. When set, landed cost uses it instead of
+        # auction_price_usd. fx_rate_effective is JPY per USD; fx_rate_source says whether it
+        # came from a real charge or a default rate (see FIELD_CHOICES).
+        "auction_charged_usd": data.get("auction_charged_usd"),
+        "fx_rate_effective": data.get("fx_rate_effective"),
+        "fx_rate_source": data.get("fx_rate_source", ""),
         "buyee_platform_jpy": data.get("buyee_platform_jpy", 500),
         "buyee_inspection_jpy": data.get("buyee_inspection_jpy", 500),
         "domestic_shipping_jpy": data.get("domestic_shipping_jpy", 900),
@@ -61,6 +95,9 @@ def watch_item(data: dict) -> dict:
         # transaction at a different FX rate than the auction win itself.
         "buyee_fees_usd": data.get("buyee_fees_usd"),
         "customs_duty_usd": data.get("customs_duty_usd"),
+        # Carrier's clearance fee (DHL ¥1,200/package), separate from duty and Buyee fees.
+        # Older records keep it inside buyee_fees_usd and leave this empty.
+        "customs_clearance_usd": data.get("customs_clearance_usd"),
         "shipment_id": data.get("shipment_id"),
         # allocated (set by shipment allocation)
         "intl_shipping_usd": data.get("intl_shipping_usd"),
@@ -80,6 +117,7 @@ def watch_item(data: dict) -> dict:
         "shipping_cost_usd": data.get("shipping_cost_usd"),
         "shipping_label_source": data.get("shipping_label_source", ""),
         "platform_fees_usd": data.get("platform_fees_usd"),
+        "ad_rate_pct": data.get("ad_rate_pct"),
         "net_profit_usd": data.get("net_profit_usd"),
         # cost-basis split (see lambdas/shared/python/costs.py)
         "total_presale_costs_usd": data.get("total_presale_costs_usd", 0),
