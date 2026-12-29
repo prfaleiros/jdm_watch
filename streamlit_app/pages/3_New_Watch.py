@@ -1,5 +1,7 @@
 import streamlit as st
 import api
+import invoice_import as inv
+from logger import log
 from constants import VALID_STATUSES, STATUS_LABELS, CASE_MATERIALS, CRYSTAL_TYPES, BRACELET_MATERIALS, BRANDS
 
 st.set_page_config(page_title="New Watch", layout="wide", page_icon="⌚")
@@ -75,7 +77,31 @@ with st.form("new_watch"):
 
     submitted = st.form_submit_button("Create Watch", type="primary")
 
+
+def _create(payload: dict):
+    try:
+        result = api.create_watch(payload)
+    except Exception as e:
+        st.error(f"Create failed: {e}")
+        return
+    st.cache_data.clear()
+    st.session_state.pop("new_watch_pending", None)
+    st.session_state["new_watch_created"] = (result.get("watch_id"), result.get("total_landed_cost_usd") or 0)
+
+
+def _duplicates(payload: dict) -> list:
+    try:
+        return inv.find_duplicates(api.export_watches(), payload["reference"], payload["serial"],
+                                   payload["auction_price_jpy"], payload["auction_price_usd"])
+    except Exception as e:
+        log.warning("duplicate check failed: %s", e)
+        st.warning("Couldn't check for duplicates.")
+        return []
+
+
 if submitted:
+    st.session_state.pop("new_watch_pending", None)
+    st.session_state.pop("new_watch_created", None)
     if not reference:
         st.error("Reference is required.")
         st.stop()
@@ -103,13 +129,26 @@ if submitted:
         "notes": notes,
     }
 
-    try:
-        result = api.create_watch(payload)
-        new_id = result.get("watch_id")
-        st.cache_data.clear()
-        st.success(f"Watch created. ID: `{new_id}`  ·  Landed: ${result.get('total_landed_cost_usd', 0):.2f}")
-        if st.button("Open Watch →"):
-            st.session_state["selected_watch_id"] = new_id
-            st.switch_page("pages/2_Watch.py")
-    except Exception as e:
-        st.error(f"Create failed: {e}")
+    dupes = _duplicates(payload)
+    if dupes:
+        st.session_state["new_watch_pending"] = (payload, [inv.describe(w) for w in dupes])
+    else:
+        _create(payload)
+
+# Kept in session state: a button nested under `if submitted` disappears on its own click.
+if "new_watch_pending" in st.session_state:
+    pending, names = st.session_state["new_watch_pending"]
+    st.warning(f"{pending['reference']} has the same serial or purchase price as {', '.join(names)}. "
+               "Nothing has been created yet.")
+    if st.button("Create anyway"):
+        _create(pending)
+        if "new_watch_created" in st.session_state:
+            st.rerun()
+
+if "new_watch_created" in st.session_state:
+    new_id, landed = st.session_state["new_watch_created"]
+    st.success(f"Watch created. ID: `{new_id}`  ·  Landed: ${landed:.2f}")
+    if st.button("Open Watch →"):
+        del st.session_state["new_watch_created"]
+        st.session_state["selected_watch_id"] = new_id
+        st.switch_page("pages/2_Watch.py")

@@ -304,9 +304,12 @@ with tab_overview:
 
     with col_costs:
         st.subheader("Cost Breakdown")
-        auction_usd = watch.get("auction_price_usd") or 0
+        # Same rule as costs.auction_usd(): an actual card charge replaces the entered price.
+        auction_usd = watch.get("auction_charged_usd") or watch.get("auction_price_usd") or 0
         auction_jpy = watch.get("auction_price_jpy") or 0
         customs = watch.get("customs_duty_usd") or 0
+        clearance = watch.get("customs_clearance_usd") or 0
+        fx_estimated = watch.get("fx_rate_source") == "estimate"
         intl_ship = watch.get("intl_shipping_usd") or 0
         presale = watch.get("total_presale_costs_usd") or 0
         additional = watch.get("total_additional_costs_usd") or 0
@@ -318,7 +321,7 @@ with tab_overview:
         buyee_fees_actual = watch.get("buyee_fees_usd")
         if buyee_fees_actual is not None:
             buyee_usd = float(buyee_fees_actual)
-            buyee_is_estimate = False
+            buyee_is_estimate = fx_estimated
         else:
             jpy_rate = auction_usd / auction_jpy if auction_jpy else 0
             buyee_jpy = (
@@ -333,9 +336,14 @@ with tab_overview:
 
         rows = [
             ("Auction (JPY)", f"¥{auction_jpy:,.0f}" if auction_jpy else "—"),
-            ("Auction (USD)", f"${auction_usd:,.2f}" if auction_usd else "—"),
+            ("Auction (USD)", (f"~${auction_usd:,.2f} (estimated)" if fx_estimated else f"${auction_usd:,.2f}")
+                              if auction_usd else "—"),
+            *([("Exchange Rate", f"¥{float(watch['fx_rate_effective']):,.2f} per $1 "
+                                 f"({'default rate' if fx_estimated else 'actual charge'})")]
+              if watch.get("fx_rate_effective") else []),
             ("Buyee Fees", buyee_label if buyee_usd else "—"),
             ("Customs Duty", f"${customs:,.2f}" if customs else "—"),
+            ("Customs Clearance", f"${clearance:,.2f}" if clearance else "—"),
             ("Intl Shipping (alloc.)", f"${intl_ship:,.2f}" if intl_ship else "—"),
             ("Pre-sale Costs (parts/repair)", f"${presale:,.2f}" if presale else "—"),
             ("Additional Costs (all, incl. pre-sale)", f"${additional:,.2f}" if additional else "—"),
@@ -557,6 +565,18 @@ with tab_edit:
                  "charged separately, at a different rate, so this can drift.",
         )
 
+        ac1, ac2 = st.columns(2)
+        auction_charged = ac1.number_input(
+            "Auction USD actually charged", value=float(watch.get("auction_charged_usd") or 0),
+            min_value=0.0, step=0.01, format="%.2f",
+            help="Card charge for the item. When above 0, landed cost uses it instead of Auction USD.",
+        )
+        clearance_usd = ac2.number_input(
+            "Customs Clearance USD", value=float(watch.get("customs_clearance_usd") or 0),
+            min_value=0.0, step=0.01, format="%.2f",
+            help="Carrier's clearance fee. Leave 0 on older records, where it is already inside Buyee Fees.",
+        )
+
         pc7, pc8 = st.columns(2)
         intl_ship    = pc7.number_input("Intl Shipping USD (alloc.)", value=float(watch.get("intl_shipping_usd") or 0), step=0.01, format="%.2f")
         shipment_id  = pc8.text_input("Shipment ID", value=watch.get("shipment_id",""))
@@ -590,12 +610,20 @@ with tab_edit:
                 "jewel_count": jewel_count or None, "power_reserve": power_reserve,
                 "auction_price_jpy": auction_jpy or None, "auction_price_usd": auction_usd or None,
                 "customs_duty_usd": customs_usd or None,
+                # 0 rather than None: the API ignores None, so 0 is how these get cleared.
+                "auction_charged_usd": auction_charged, "customs_clearance_usd": clearance_usd,
                 "buyee_platform_jpy": b_platform, "buyee_inspection_jpy": b_inspection,
                 "domestic_shipping_jpy": b_domestic, "buyee_fees_usd": buyee_fees_usd or None,
                 "intl_shipping_usd": intl_ship or None, "shipment_id": shipment_id or None,
                 "total_labor_hours": labor_hrs, "notes": notes,
                 "is_personal": is_personal,
             }
+            # Keep the rate shown on the record in step with a charge entered or cleared by hand
+            if auction_charged != float(watch.get("auction_charged_usd") or 0):
+                updates["fx_rate_source"] = "actual" if auction_charged else "estimate"
+                paid = auction_charged or auction_usd
+                if auction_jpy and paid:
+                    updates["fx_rate_effective"] = round(auction_jpy / paid, 2)
             # Strip None-equivalent zeros for optional numeric fields
             updates = {k: v for k, v in updates.items() if v != ""}
             try:
@@ -1271,13 +1299,15 @@ with tab_listing:
 _ADMIN_PATCH_FIELDS = [
     "sale_price_usd", "platform_fees_usd", "shipping_cost_usd", "shipping_label_source",
     "sale_platform", "sale_date", "listed_date", "auction_price_jpy", "auction_price_usd",
-    "customs_duty_usd", "buyee_platform_jpy", "buyee_inspection_jpy",
+    "auction_charged_usd", "fx_rate_effective", "fx_rate_source",
+    "customs_duty_usd", "customs_clearance_usd", "buyee_platform_jpy", "buyee_inspection_jpy",
     "domestic_shipping_jpy", "buyee_fees_usd", "intl_shipping_usd", "shipment_id",
     "total_labor_hours", "thumbnail_key", "notes",
 ]
 _ADMIN_NUMERIC_FIELDS = {
     "sale_price_usd", "platform_fees_usd", "shipping_cost_usd", "auction_price_jpy",
-    "auction_price_usd", "customs_duty_usd", "buyee_platform_jpy", "buyee_inspection_jpy",
+    "auction_price_usd", "auction_charged_usd", "fx_rate_effective", "customs_duty_usd",
+    "customs_clearance_usd", "buyee_platform_jpy", "buyee_inspection_jpy",
     "domestic_shipping_jpy", "buyee_fees_usd", "intl_shipping_usd", "total_labor_hours",
 }
 
