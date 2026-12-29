@@ -143,6 +143,19 @@ Data" — sends the full inventory+sales CSV to `claude-opus-4-5` for free-form 
 instead of canned reports; excludes `is_personal` watches from all financial calcs) ·
 `10_Ad_Campaigns.py`.
 
+**Invoice import (2026-12):** the money math is in `streamlit_app/invoice_import.py`, tested
+without Streamlit.
+- Package costs (Buyee service, clearance, intl shipping, duty) are split **by item price**,
+  in whole cents, remainder to the most expensive line, so lines always add up to the invoice.
+  Skipped lines keep their share (shown as not recorded); it isn't pushed onto the others.
+- An actual USD charge (per item, or for the rest of the package) sets the real rate and fills
+  `auction_charged_usd`. Without one the record gets `fx_rate_source: estimate`.
+- A part added to an existing watch becomes an `ADDCOST` (item + Buyee fees), while its
+  clearance/shipping/duty shares are *added to* the watch's own fee fields. Merging *replaces*
+  cost fields, but an estimate never replaces a USD price already recorded for the same yen.
+- Duplicate warnings (same reference plus serial or price) warn on import and New Watch; they
+  never block. There is no purchase date/platform field; import puts those in the notes.
+
 **Bid Calculator additions (2026-08-21):**
 - **Custom Profit Range** — a min/max profit slider (toggle: % of sale or flat $) that
   overrides the fixed Fast/Standard/Patient tiers for one calculation, via a new
