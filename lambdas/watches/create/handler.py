@@ -1,11 +1,14 @@
 import json
-from models import watch_item, stage_transition_item
+from models import watch_item, stage_transition_item, watch_field_error
 from db import put_item, api_response
 from costs import recalc_landed, total_cost_basis
 
 
 def handler(event, context):
     body = json.loads(event.get("body", "{}"))
+    field_error = watch_field_error(body)
+    if field_error:
+        return api_response(400, {"error": field_error})
     item = watch_item(body)
     if item["current_status"] == "listed" and not item.get("listed_date"):
         item["listed_date"] = item["created_at"][:10]  # created already listed

@@ -1,5 +1,5 @@
 import json
-from models import now_iso
+from models import now_iso, watch_field_error
 from db import get_item, update_fields, api_response
 from config import load_config
 from costs import recalc_landed, recalc_profit, total_cost_basis
@@ -20,6 +20,10 @@ EDITABLE_FIELDS = {
     "water_resistance", "movement_type", "crystal_type",
     "jewel_count", "bracelet_material", "power_reserve",
     "thumbnail_key", "photo_order",
+    "caliber", "case_code", "case_shape", "bracelet_type", "wrist_size_cm", "spare_links",
+    "production_year", "production_month", "box_papers", "list_price_usd",
+    "customs_clearance_usd", "auction_charged_usd", "fx_rate_effective", "fx_rate_source",
+    "ad_rate_pct",
 }
 
 
@@ -48,9 +52,9 @@ def handler(event, context):
     updates = {k: v for k, v in body.items() if k in EDITABLE_FIELDS}
     if not updates:
         return api_response(400, {"error": "No valid fields to update"})
-    photo_error = _photo_field_error(watch_id, updates)
-    if photo_error:
-        return api_response(400, {"error": photo_error})
+    field_error = _photo_field_error(watch_id, updates) or watch_field_error(updates)
+    if field_error:
+        return api_response(400, {"error": field_error})
 
     cfg = load_config()
 

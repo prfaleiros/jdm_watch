@@ -81,8 +81,19 @@ Three distinct buckets, split out for reconciling against real eBay/Buyee number
 `lambdas/shared/python/costs.py` for the single source of truth (used by every handler that
 touches these fields; don't reintroduce a local copy):
 
-- **`total_landed_cost_usd`** — pure acquisition only: auction price + customs + intl
-  shipping + Buyee fees. Does NOT include any `ADDCOST` amounts.
+- **`total_landed_cost_usd`** — pure acquisition only: auction price + customs duty + customs
+  clearance + intl shipping + Buyee fees. Does NOT include any `ADDCOST` amounts.
+- **`customs_clearance_usd`** (2026-12) — the carrier's clearance fee (DHL ¥1,200/package).
+  Records from before this field keep clearance inside `buyee_fees_usd`; no migration was run,
+  so never fill it on an old record without also lowering `buyee_fees_usd`.
+- **`auction_charged_usd`** (2026-12) — the actual USD card charge for the auction win. When
+  above 0 it replaces `auction_price_usd` in landed cost (`costs.auction_usd()`), so any page
+  that shows the auction cost must use the same rule. `fx_rate_effective` (JPY per USD) and
+  `fx_rate_source` (`actual`/`estimate`) are labels only; no formula reads them.
+- **Sale close extras** (2026-12) — `POST /watches/{id}/close` also takes `ad_rate_pct`
+  (computes ad spend from the sale price when `ad_spend_usd` isn't sent; an entered amount,
+  including 0, wins) and `extra_cost_usd`/`extra_cost_notes` (gift or surprise cost, stored as
+  an `ADDCOST` in category `other`). The profit formula itself didn't change.
 - **`buyee_fees_usd`** (as of 2026-08-19) — the *actual* USD card charge for Buyee
   platform+inspection+domestic-shipping fees combined, when known. Prefer this over deriving
   it from the auction's own JPY/USD rate (`costs.buyee_fees_usd()` handles the fallback) —
