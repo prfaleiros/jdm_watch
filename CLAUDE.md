@@ -143,6 +143,21 @@ Data" — sends the full inventory+sales CSV to `claude-opus-4-5` for free-form 
 instead of canned reports; excludes `is_personal` watches from all financial calcs) ·
 `10_Ad_Campaigns.py`.
 
+**One set of numbers (2026-12):** `streamlit_app/metrics.py` (no Streamlit, tested) is the only
+place that defines business/personal, active/sold, capital, revenue, profit, days to sell and
+days in status. The App tab, Financials and `watch_picker.py` use it; don't recompute these in a
+page.
+- Both pages load through `inventory.load_watches()`, so they share one query and one cache.
+- **Sold = status Sold or Shipped** (not "has a sale price"). Financials lists records whose
+  dates or prices don't fit under "Records to check".
+- Any count shown must say whether personal pieces are in it (`metrics.count_label()`).
+- Money is summed in cents; Style Performance checks that its rows equal the headline totals.
+- Days in status comes from the transition history, one `GET /watches/{id}` per active business
+  piece (cached until the watch changes). Offers aren't stored, so listings over 30 days are
+  flagged on age alone.
+- Ticking or unticking "Personal piece" on the Edit tab logs a transition with the same from/to
+  status and a note. Those don't restart days in status.
+
 **Invoice import (2026-12):** the money math is in `streamlit_app/invoice_import.py`, tested
 without Streamlit.
 - Package costs (Buyee service, clearance, intl shipping, duty) are split **by item price**,
@@ -219,8 +234,8 @@ two or more `$` needs `\$` escapes (bit the Listing tab's cost line again).
 
 **Listed date:** `listed_date` on the watch record is stamped by the transition handler on the
 *first* move to `listed` (a relist keeps it; `listed_date` is patchable). Financials'
-days-to-sell is `sale_date − listed_date` (sales lacking it are excluded and counted in a
-caption), not record age. Backfill existing watches with `scripts/migrate_listed_date.py`
+days-to-sell is `sale_date − listed_date` (sales lacking it, or sold before it, are excluded and
+counted in a caption), not record age. Backfill existing watches with `scripts/migrate_listed_date.py`
 (dry-run default, `--apply` to write).
 
 ## Known gotchas

@@ -2,15 +2,13 @@ import streamlit as st
 import pandas as pd
 from datetime import date as date_type
 import api
-from constants import VALID_STATUSES, STATUS_LABELS, STATUS_ORDER, ACTIVE_STATUSES
+import inventory
+import metrics
+from constants import VALID_STATUSES, STATUS_LABELS, ACTIVE_STATUSES
 from watch_picker import watch_picker, reset_picker
 
 st.set_page_config(page_title="JDM Watch Business", layout="wide", page_icon="⌚")
 st.title("Inventory")
-
-@st.cache_data(ttl=30)
-def load_watches():
-    return api.list_watches()
 
 col_refresh, col_export = st.columns([1, 5])
 if col_refresh.button("Refresh"):
@@ -35,7 +33,7 @@ if col_export.button("Export full CSV 📥"):
             st.error(f"Export failed: {e}")
 
 try:
-    watches = load_watches()
+    watches = inventory.load_watches()
 except Exception as e:
     st.error(f"API error: {e}")
     st.stop()
@@ -44,33 +42,39 @@ if not watches:
     st.info("No watches yet. Add one from New Watch.")
     st.stop()
 
-df = pd.DataFrame(watches)
-df["is_personal"] = df["is_personal"].fillna(False)
-df["total_landed_cost_usd"] = pd.to_numeric(df["total_landed_cost_usd"], errors="coerce").fillna(0)
-# "Landed" in this grid means true all-in cost (acquisition + pre-sale bench costs) — falls
-# back to pure landed for watches predating the cost-basis split (see costs.py).
-if "total_cost_basis_usd" in df.columns:
-    df["total_landed_cost_usd"] = pd.to_numeric(
-        df["total_cost_basis_usd"], errors="coerce"
-    ).fillna(df["total_landed_cost_usd"])
-df["status_order"] = df["current_status"].map(STATUS_ORDER).fillna(99)
-
 # --- Stats ---
-business = df[~df["is_personal"]]
-active_business = business[business["current_status"].isin(ACTIVE_STATUSES)]
+stock, sold = metrics.active(watches), metrics.sold(watches)
+stock_biz, sold_biz = metrics.business(stock), metrics.business(sold)
+status_rows = metrics.status_table(watches)
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Total Pieces", len(df))
-c2.metric("Active (Business)", len(active_business))
-c3.metric("Landed Value", f"${active_business['total_landed_cost_usd'].sum():,.2f}")
-c4.metric("On Bench", len(df[df["current_status"] == "on_bench"]))
+c1.metric("Active (business)", len(stock_biz))
+c2.metric("Active (personal)", len(stock) - len(stock_biz))
+c3.metric("Active cost (business)", f"${metrics.capital(stock_biz):,.2f}")
+c4.metric("Sold (business)", len(sold_biz))
+st.caption(
+    f"{len(watches)} records in all: {len(stock)} active ({len(stock_biz)} business, "
+    f"{len(stock) - len(stock_biz)} personal) and {len(sold)} sold ({len(sold_biz)} business, "
+    f"{len(sold) - len(sold_biz)} personal)."
+)
+with st.expander("Count by status"):
+    st.dataframe(
+        pd.DataFrame([
+            {"Status": r["status"], "Business": r["business"], "Personal": r["personal"], "Total": r["total"]}
+            for r in status_rows
+        ] + [{
+            "Status": "Total", **{k.title(): sum(r[k] for r in status_rows)
+                                  for k in ("business", "personal", "total")},
+        }]),
+        width="stretch", hide_index=True,
+    )
 
 st.divider()
 
 # --- Watch list: click a row to open it ---
 st.caption("Open a watch")
-show_personal = st.checkbox("Show personal", value=True)
-visible = [w for w in watches if show_personal or not w.get("is_personal")]
+show_personal = st.checkbox("Include personal pieces", value=True)
+visible = [w for w in watches if show_personal or not metrics.is_personal(w)]
 
 opened = watch_picker(
     visible, key="inv", default_statuses=ACTIVE_STATUSES,

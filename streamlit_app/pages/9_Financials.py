@@ -1,222 +1,191 @@
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 import streamlit as st
 
-import api
-from constants import ACTIVE_STATUSES, COLLECTION_TIERS, STATUS_LABELS
+import inventory
+import metrics
+from constants import COLLECTION_TIERS, STATUS_LABELS
 
 
 def _tier(collection) -> str:
     return COLLECTION_TIERS.get(str(collection or "").strip().lower(), "Unclassified")
 
+
+def _name(w) -> str:
+    return " ".join(str(w.get(k) or "") for k in ("brand", "collection", "reference")).strip() or w["watch_id"]
+
+
 st.set_page_config(page_title="Financials", layout="wide", page_icon="⌚")
 st.title("Financials")
-st.caption("Capital deployed, realized P&L, and style performance — pulled straight from your inventory data.")
-
-
-@st.cache_data(ttl=120)
-def _load():
-    return api.export_watches()
-
+st.caption("Business pieces only, unless a number says otherwise. Uses the same counts as the App tab.")
 
 try:
-    records = _load()
+    records = inventory.load_watches()
 except Exception as e:
     st.error(f"Failed to load data: {e}")
     st.stop()
 
-df = pd.DataFrame(records)
-if df.empty:
+if not records:
     st.info("No watches yet.")
     st.stop()
 
-biz = df[df.get("is_personal", False) != True].copy()
+with st.expander("How these numbers are defined"):
+    st.markdown(metrics.DEFINITIONS)
 
-NUMERIC_COLS = [
-    "total_landed_cost_usd", "total_cost_basis_usd", "sale_price_usd", "net_profit_usd",
-    "shipping_cost_usd", "platform_fees_usd", "total_additional_costs_usd",
-    "total_labor_hours",
-]
-for col in NUMERIC_COLS:
-    if col in biz.columns:
-        biz[col] = pd.to_numeric(biz[col], errors="coerce")
-
-# "Capital tied up" should reflect true all-in cost (acquisition + pre-sale bench costs),
-# not just acquisition. Falls back to landed for watches predating the cost-basis split.
-if "total_cost_basis_usd" in biz.columns:
-    biz["cost_basis"] = biz["total_cost_basis_usd"].fillna(biz.get("total_landed_cost_usd"))
-else:
-    biz["cost_basis"] = biz.get("total_landed_cost_usd")
+biz = metrics.business(records)
+stock, sold = metrics.active(biz), metrics.sold(biz)
+own = metrics.personal(records)
+own_stock, own_sold = metrics.active(own), metrics.sold(own)
 
 # ── Section 1: Capital Deployed ────────────────────────────────────────────────
 st.header("Capital Deployed")
 
-active = biz[biz["current_status"].isin(ACTIVE_STATUSES)]
-
+tied_up = metrics.capital(stock)
 c1, c2, c3 = st.columns(3)
-c1.metric("Pieces in inventory", len(active))
-c2.metric("Capital tied up", f"${active['cost_basis'].sum():,.2f}")
-c3.metric(
-    "Avg cost / piece",
-    f"${active['cost_basis'].mean():,.2f}" if len(active) else "$0.00",
-)
+c1.metric("Active pieces (business)", len(stock))
+c2.metric("Capital tied up", f"${tied_up:,.2f}")
+c3.metric("Avg cost / piece", f"${tied_up / len(stock):,.2f}" if stock else "$0.00")
+if own_stock:
+    st.caption(f"Not included: {len(own_stock)} active personal piece(s), "
+               f"\\${metrics.capital(own_stock):,.2f} at cost.")
 
-if not active.empty:
-    by_status = (
-        active.groupby("current_status")
-        .agg(Pieces=("watch_id", "count"), Capital=("cost_basis", "sum"))
-        .reset_index()
+if stock:
+    history = inventory.load_transitions(
+        tuple(sorted((w["watch_id"], str(w.get("updated_at") or "")) for w in stock))
     )
-    by_status["Status"] = by_status["current_status"].map(STATUS_LABELS).fillna(by_status["current_status"])
-    by_status = by_status.sort_values("Capital", ascending=False)
+    aged = metrics.aging(stock, history, date.today())
+
+    oldest = {}
+    for r in aged:
+        label = STATUS_LABELS.get(r["watch"]["current_status"], r["watch"]["current_status"])
+        if r["days"] is not None:
+            oldest[label] = max(r["days"], oldest.get(label, 0))
+    by_status = metrics.status_table(stock)
+    st.subheader("Capital by status")
     st.dataframe(
-        by_status[["Status", "Pieces", "Capital"]].rename(columns={"Capital": "Capital ($)"}),
-        width="stretch",
-        hide_index=True,
+        pd.DataFrame([
+            {"Status": r["status"], "Pieces": r["total"], "Capital ($)": r["capital"],
+             "Longest wait (days)": oldest.get(r["status"])} for r in by_status
+        ] + [{"Status": "Total", "Pieces": len(stock), "Capital ($)": tied_up,
+              "Longest wait (days)": max(oldest.values(), default=None)}]),
+        column_config={"Capital ($)": st.column_config.NumberColumn(format="%.2f")},
+        width="stretch", hide_index=True,
     )
 
-    active = active.copy()
-    now_utc = pd.Timestamp.now(tz="UTC")
-    active["days_in_system"] = (
-        now_utc - pd.to_datetime(active["created_at"], utc=True, errors="coerce")
-    ).dt.days
-    # Days on the market, from the listing event (not record age). Blank for pieces not listed.
-    if "listed_date" not in active.columns:
-        active["listed_date"] = None
-    active["days_listed"] = (
-        now_utc - pd.to_datetime(active["listed_date"], utc=True, errors="coerce")
-    ).dt.days
-    aging = active.sort_values(["days_listed", "days_in_system"], ascending=False).head(5)
-    if not aging.empty:
-        st.caption("Oldest pieces still in inventory (listed pieces first, by days on the market)")
-        st.dataframe(
-            aging[["reference", "brand", "collection", "current_status", "days_listed",
-                   "days_in_system", "cost_basis"]]
-            .rename(columns={
-                "current_status": "Status",
-                "days_listed": "Days listed",
-                "days_in_system": "Days in system",
-                "cost_basis": "Cost ($)",
-            }),
-            width="stretch",
-            hide_index=True,
-        )
+    st.subheader("Aging")
+    slow = [r for r in aged if r["slow"]]
+    if slow:
+        st.warning(f"{len(slow)} listed for more than {metrics.STALE_LISTED_DAYS} days: "
+                   + ", ".join(_name(r["watch"]) for r in slow))
+    st.caption(
+        "Bench pieces first, then the longest in their current status (Days). ⚠️ marks a listing over "
+        f"{metrics.STALE_LISTED_DAYS} days old. Offers aren't recorded in the app, so check eBay "
+        "for those."
+    )
+    st.dataframe(
+        pd.DataFrame([{
+            "Watch": _name(r["watch"]),
+            "Days": r["days"],
+            "Status": ("⚠️ " if r["slow"] else "")
+            + STATUS_LABELS.get(r["watch"]["current_status"], r["watch"]["current_status"]),
+            "Cost ($)": metrics.cost_basis(r["watch"]),
+        } for r in aged]),
+        column_config={"Cost ($)": st.column_config.NumberColumn(format="%.2f")},
+        width="stretch", hide_index=True,
+    )
+    failed = sum(1 for t in history.values() if t is None)
+    unknown = sum(1 for r in aged if r["days"] is None)
+    if failed:
+        st.warning(f"Couldn't read the history of {failed} piece(s), so some days may be missing.")
+    elif unknown:
+        st.caption(f"{unknown} piece(s) have no logged move into their current status, so no day count.")
 
 st.divider()
 
 # ── Section 2: Realized P&L ────────────────────────────────────────────────────
 st.header("Realized P&L")
 
-sold = biz[biz["sale_price_usd"].notna()].copy()
+total = metrics.sales_summary(sold)
 
-if sold.empty:
+if not sold:
     st.info("No closed sales yet.")
 else:
-    revenue = sold["sale_price_usd"].sum()
-    profit = sold["net_profit_usd"].sum()
-    margin = (profit / revenue * 100) if revenue else 0
-
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Pieces sold", len(sold))
-    c2.metric("Revenue", f"${revenue:,.2f}")
-    c3.metric("Profit", f"${profit:,.2f}")
-    c4.metric("Margin", f"{margin:.1f}%")
-
-    sold["sale_month"] = pd.to_datetime(sold["sale_date"], errors="coerce").dt.to_period("M").astype(str)
-    monthly = (
-        sold.groupby("sale_month")
-        .agg(Revenue=("sale_price_usd", "sum"), Profit=("net_profit_usd", "sum"))
-        .reset_index()
-        .sort_values("sale_month")
+    c1.metric("Sold (business)", total["sold"])
+    c2.metric("Revenue", f"${total['revenue']:,.2f}")
+    c3.metric("Profit", f"${total['profit']:,.2f}")
+    c4.metric("Margin", f"{total['margin']:.1f}%")
+    c1.metric("Avg profit / piece", f"${total['avg_profit']:,.2f}")
+    c2.metric("Avg days to sell", "—" if total["avg_days"] is None else f"{total['avg_days']:.1f}")
+    st.caption(
+        f"Days to sell covers {total['timed']} of {total['sold']} sales."
+        + (f" Not included: {len(own_sold)} sold personal piece(s)." if own_sold else "")
     )
-    st.bar_chart(monthly.set_index("sale_month")[["Revenue", "Profit"]])
+
+    monthly = metrics.sales_by(sold, lambda w: str(w.get("sale_date") or "")[:7] or "No date")
+    st.bar_chart(
+        pd.DataFrame([{"Month": r["group"], "Revenue": r["revenue"], "Profit": r["profit"]} for r in monthly])
+        .sort_values("Month").set_index("Month")
+    )
 
     with st.expander("All closed sales"):
-        cols = ["reference", "brand", "collection", "sale_date", "sale_platform", "sale_price_usd", "net_profit_usd"]
-        cols = [c for c in cols if c in sold.columns]
         st.dataframe(
-            sold[cols].sort_values("sale_date", ascending=False).rename(columns={
-                "sale_price_usd": "Sale ($)",
-                "net_profit_usd": "Profit ($)",
-            }),
-            width="stretch",
-            hide_index=True,
+            pd.DataFrame([{
+                "reference": w.get("reference"), "brand": w.get("brand"), "collection": w.get("collection"),
+                "sale_date": w.get("sale_date"), "sale_platform": w.get("sale_platform"),
+                "Sale ($)": w.get("sale_price_usd"), "Profit ($)": w.get("net_profit_usd"),
+                "Days to sell": metrics.days_to_sell(w),
+            } for w in sorted(sold, key=lambda w: str(w.get("sale_date") or ""), reverse=True)]),
+            width="stretch", hide_index=True,
         )
+
+    issues = metrics.record_issues(biz)
+    if issues:
+        with st.expander(f"Records to check ({len(issues)})"):
+            st.caption("Fix these in the Watch page's Admin tab.")
+            st.dataframe(
+                pd.DataFrame([{"Watch": _name(w), "ID": w["watch_id"], "Problem": text} for w, text in issues]),
+                width="stretch", hide_index=True,
+            )
 
 st.divider()
 
 # ── Section 3: Style Performance ───────────────────────────────────────────────
 st.header("Style Performance")
 
-if sold.empty:
+if not sold:
     st.info("No closed sales yet to rank.")
 else:
-    sold["tier"] = sold["collection"].apply(_tier)
-
     group_choice = st.selectbox(
         "Group by", ["Tier", "Sale Platform", "Movement Type", "Case Material", "Collection", "Reference"],
     )
-    group_col = {
-        "Tier": "tier",
-        "Sale Platform": "sale_platform",
-        "Collection": "collection",
-        "Case Material": "case_material",
-        "Movement Type": "movement_type",
-        "Reference": "reference",
+    group_key = {
+        "Tier": lambda w: _tier(w.get("collection")),
+        "Sale Platform": lambda w: w.get("sale_platform"),
+        "Collection": lambda w: w.get("collection"),
+        "Case Material": lambda w: w.get("case_material"),
+        "Movement Type": lambda w: w.get("movement_type"),
+        "Reference": lambda w: w.get("reference"),
     }[group_choice]
-
-    # Time to sell = listing event -> sale event. (It used to be sale_date - created_at, i.e.
-    # record age, which counted months of sourcing/shipping/bench time as "time to sell".)
-    # Sales with no listed_date are left out of the average rather than guessed at.
-    if "listed_date" not in sold.columns:
-        sold["listed_date"] = None
-    sold["days_to_sell"] = (
-        pd.to_datetime(sold["sale_date"], utc=True, errors="coerce")
-        - pd.to_datetime(sold["listed_date"], utc=True, errors="coerce")
-    ).dt.days
-    n_timed = int(sold["days_to_sell"].notna().sum())
-    if n_timed < len(sold):
-        st.caption(
-            f"Days to sell is based on {n_timed} of {len(sold)} sales — the rest have no "
-            "listed date (run scripts/migrate_listed_date.py, or set it in the Watch page's Admin tab)."
-        )
-
-    # Some older records never had every field written to DynamoDB at all (e.g.
-    # movement_type), which becomes NaN once loaded into a DataFrame — and pandas'
-    # groupby() silently drops NaN keys by default, making those sold pieces vanish
-    # from this table even though they're counted in the totals above. Bucket
-    # missing/blank values explicitly instead of letting them disappear.
-    group_key = sold[group_col].astype(str).str.strip()
-    group_key = group_key.fillna("(Unspecified)")
-    group_key = group_key.mask(group_key.isin(["", "nan", "None"]), "(Unspecified)")
-    sold["_group_key"] = group_key
-
-    perf = (
-        sold.groupby("_group_key", dropna=False)
-        .agg(
-            Sold=("watch_id", "count"),
-            Total_Profit=("net_profit_usd", "sum"),
-            Avg_Profit=("net_profit_usd", "mean"),
-            Avg_Days_to_Sell=("days_to_sell", "mean"),
-        )
-        .reset_index()
-        .sort_values("Total_Profit", ascending=False)
-    )
-    perf["Total_Profit"] = perf["Total_Profit"].round(2)
-    perf["Avg_Profit"] = perf["Avg_Profit"].round(2)
-    perf["Avg_Days_to_Sell"] = perf["Avg_Days_to_Sell"].round(0)
-
+    perf = metrics.sales_by(sold, group_key)
     st.dataframe(
-        perf.rename(columns={
-            "_group_key": group_choice,
-            "Total_Profit": "Total Profit ($)",
-            "Avg_Profit": "Avg Profit ($)",
-            "Avg_Days_to_Sell": "Avg Days to Sell",
-        }),
-        width="stretch",
-        hide_index=True,
+        pd.DataFrame([{
+            group_choice: r["group"], "Sold": r["sold"], "Revenue ($)": r["revenue"],
+            "Total Profit ($)": r["profit"], "Avg Profit ($)": r["avg_profit"],
+            "Avg Days to Sell": None if r["avg_days"] is None else round(r["avg_days"], 1),
+        } for r in perf]),
+        column_config={c: st.column_config.NumberColumn(format="%.2f")
+                       for c in ("Revenue ($)", "Total Profit ($)", "Avg Profit ($)")},
+        width="stretch", hide_index=True,
     )
+    if metrics.reconciles(perf, total):
+        st.caption(
+            f"✓ These {len(perf)} rows add up to the totals above: {total['sold']} sold, "
+            f"\\${total['revenue']:,.2f} revenue, \\${total['profit']:,.2f} profit."
+        )
+    else:
+        st.error("These rows don't add up to the totals above. Please report this; it's a bug.")
 
 st.divider()
 
@@ -241,14 +210,19 @@ question = st.text_area("Your question", key="financials_question", height=80)
 
 if st.button("Analyze", type="primary", disabled=not question.strip()):
     with st.spinner("Analyzing…"):
-        ai_cols = [c for c in [
+        ai_cols = [
             "watch_id", "brand", "collection", "reference", "jdm_model", "case_material", "movement_type",
             "current_status", "created_at", "listed_date", "total_landed_cost_usd", "total_presale_costs_usd",
             "cost_basis", "total_additional_costs_usd", "total_labor_hours",
-            "sale_price_usd", "sale_platform", "sale_date", "shipping_cost_usd",
+            "sale_price_usd", "sale_platform", "sale_date", "days_to_sell", "shipping_cost_usd",
             "shipping_label_source", "platform_fees_usd", "net_profit_usd",
-        ] if c in biz.columns]
-        data_csv = biz[ai_cols].to_csv(index=False)
+        ]
+        data_csv = pd.DataFrame(
+            [{**w, "cost_basis": metrics.cost_basis(w), "days_to_sell": metrics.days_to_sell(w)} for w in biz]
+        ).reindex(columns=ai_cols).to_csv(index=False)
+        totals_csv = pd.DataFrame(
+            [{"group": "ALL SALES", **total}] + metrics.sales_by(sold, lambda w: w.get("collection"))
+        ).to_csv(index=False)
 
         import anthropic
         client = anthropic.Anthropic(api_key=st.secrets["ANTHROPIC_API_KEY"])
@@ -257,6 +231,12 @@ if st.button("Analyze", type="primary", disabled=not question.strip()):
 inventory + sales dataset as CSV (one row per watch; sale_* fields are blank if the watch hasn't sold yet).
 
 Today's date: {datetime.now().strftime('%Y-%m-%d')}
+
+How the app defines its numbers (use the same definitions):
+{metrics.DEFINITIONS}
+The app's own sales totals, overall and by collection. Your figures must match these:
+{totals_csv}
+Active pieces: {len(stock)}. Capital tied up: ${metrics.capital(stock):.2f}.
 
 CSV:
 {data_csv}
@@ -274,4 +254,4 @@ Question: {question}"""
         )
         answer = resp.content[0].text
 
-    st.markdown(answer)
+    st.markdown(answer.replace("$", "\\$"))  # a bare $ starts a math span

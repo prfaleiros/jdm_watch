@@ -7,6 +7,7 @@ everywhere: search box, status filter, thumbnail, and row selection that returns
 import pandas as pd
 import streamlit as st
 
+import metrics
 from constants import VALID_STATUSES, STATUS_LABELS, STATUS_ORDER
 
 
@@ -44,15 +45,8 @@ def watch_picker(
         if col not in df.columns:
             df[col] = ""
         df[col] = df[col].fillna("")
-    if "is_personal" not in df.columns:
-        df["is_personal"] = False
-    df["is_personal"] = df["is_personal"].fillna(False).astype(bool)
-
-    # Cost shown = true all-in basis, falling back to bare landed for pre-split records.
-    zero = pd.Series(0.0, index=df.index)
-    cost = pd.to_numeric(df.get("total_cost_basis_usd", zero), errors="coerce")
-    landed = pd.to_numeric(df.get("total_landed_cost_usd", zero), errors="coerce")
-    df["cost"] = cost.fillna(landed).fillna(0)
+    df["is_personal"] = [metrics.is_personal(w) for w in watches]
+    df["cost"] = [metrics.cost_basis(w) for w in watches]
 
     # ── Filters ──────────────────────────────────────────────────────────────
     present = [s for s in VALID_STATUSES if s in set(df["current_status"])]
@@ -100,7 +94,7 @@ def watch_picker(
         col_config["Photo"] = st.column_config.ImageColumn("Photo", width="small")
 
     st.caption(
-        f"{len(df)} watch(es) — "
+        f"{metrics.count_label(df.to_dict('records'))} — "
         + ("tick rows to select." if multi else "click a row's checkbox (left edge) to open it.")
     )
     event = st.dataframe(

@@ -10,6 +10,7 @@ from constants import (
     SHIPPING_LABEL_SOURCES, SHIPPING_LABEL_SOURCE_LABELS,
 )
 import fees
+import metrics
 from logger import log
 from watch_picker import watch_picker, reset_picker
 import photo_manager as pm
@@ -241,7 +242,7 @@ transitions = watch.get("transitions", [])
 costs = watch.get("additional_costs", [])
 
 # Header
-personal_badge = " 🔒 Personal" if watch.get("is_personal") else ""
+personal_badge = " 🔒 Personal" if metrics.is_personal(watch) else ""
 status_label = STATUS_LABELS.get(watch["current_status"], watch["current_status"])
 header_cost_basis = watch.get("total_cost_basis_usd") or watch.get("total_landed_cost_usd") or 0
 
@@ -587,7 +588,8 @@ with tab_edit:
 
         st.subheader("Flags")
         fl1, fl2 = st.columns(2)
-        is_personal  = fl1.checkbox("Personal piece", value=bool(watch.get("is_personal")))
+        is_personal  = fl1.checkbox("Personal piece", value=metrics.is_personal(watch),
+                                    help="Changing this adds a dated note to the Transitions history.")
         current_status = fl2.selectbox(
             "Status (direct override)",
             VALID_STATUSES,
@@ -626,13 +628,26 @@ with tab_edit:
                     updates["fx_rate_effective"] = round(auction_jpy / paid, 2)
             # Strip None-equivalent zeros for optional numeric fields
             updates = {k: v for k, v in updates.items() if v != ""}
+            saved = False
             try:
                 api.update_watch(watch_id, updates)
                 st.cache_data.clear()
-                st.success("Saved.")
-                st.rerun()
+                saved = True
             except Exception as e:
                 st.error(f"Save failed: {e}")
+            if saved:
+                try:
+                    if is_personal != metrics.is_personal(watch):
+                        # Same status, so it's a dated journal note and not a stage change
+                        api.add_transition(
+                            watch_id, watch["current_status"], 0,
+                            "Moved to personal" if is_personal else "Moved to business",
+                            str(date_type.today()),
+                        )
+                    st.success("Saved.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Saved, but the personal/business change wasn't added to the history: {e}")
 
     # ── Danger zone ───────────────────────────────────────────────────────────
     st.divider()
@@ -676,7 +691,8 @@ with tab_transitions:
             to  = STATUS_LABELS.get(t.get("to_status",""),   t.get("to_status",""))
             hrs = t.get("hours_spent", 0)
             hrs_str = f"  ·  {hrs}h" if hrs else ""
-            st.markdown(f"**{display_date}** &nbsp; {frm} → **{to}**{hrs_str}")
+            move = f"**{to}** (note)" if frm == to else f"{frm} → **{to}**"
+            st.markdown(f"**{display_date}** &nbsp; {move}{hrs_str}")
             if t.get("notes"):
                 st.caption(t["notes"])
             st.divider()
