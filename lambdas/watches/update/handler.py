@@ -24,6 +24,7 @@ EDITABLE_FIELDS = {
     "production_year", "production_month", "box_papers", "list_price_usd",
     "customs_clearance_usd", "auction_charged_usd", "fx_rate_effective", "fx_rate_source",
     "ad_rate_pct",
+    "condition_notes", "listing_specs",
 }
 
 
@@ -71,6 +72,8 @@ def handler(event, context):
     net = recalc_profit(merged, cfg)
     if net is not None:
         updates["net_profit_usd"] = net
+    elif "sale_price_usd" in updates:
+        updates["net_profit_usd"] = None  # sale price cleared: no profit to show any more
     updates["updated_at"] = now_iso()
 
     update_fields(f"W#{watch_id}", "META", updates)

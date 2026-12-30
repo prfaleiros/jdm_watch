@@ -1,4 +1,4 @@
-from db import query_gsi, api_response
+from db import query_gsi, get_table, read_all, api_response
 from models import VALID_STATUSES
 import boto3
 import os
@@ -18,13 +18,11 @@ def handler(event, context):
         items = query_gsi("GSI1", f"STATUS#{status}")
     else:
         # Scan all statuses — fine at this volume
-        table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
-        resp = table.scan(
+        items = read_all(
+            get_table().scan,
             FilterExpression="entity_type = :et",
             ExpressionAttributeValues={":et": "WATCH"},
         )
-        from db import _convert_decimals
-        items = [_convert_decimals(i) for i in resp.get("Items", [])]
 
     photos_bucket = os.environ.get("PHOTOS_BUCKET", "")
     s3 = boto3.client("s3") if photos_bucket else None

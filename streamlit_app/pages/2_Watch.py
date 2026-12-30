@@ -10,7 +10,9 @@ from constants import (
     SHIPPING_LABEL_SOURCES, SHIPPING_LABEL_SOURCE_LABELS,
 )
 import fees
+import listing
 import metrics
+import record_fields
 from logger import log
 from watch_picker import watch_picker, reset_picker
 import photo_manager as pm
@@ -30,7 +32,7 @@ def _generate_pitch(watch: dict) -> str:
     radio      = watch.get("radio_sync", False)
     color      = watch.get("color", "")
     diameter   = watch.get("diameter_mm", "")
-    notes      = watch.get("notes", "")
+    condition  = watch.get("condition_notes", "")
 
     # Look up the best matching caliber hint
     hint = ""
@@ -52,7 +54,7 @@ def _generate_pitch(watch: dict) -> str:
         + (f"Size: {diameter}mm\n" if diameter else "")
         + (f"Notable features: {', '.join(features)}\n" if features else "")
         + hint + "\n"
-        + (f"Seller notes: {notes}\n" if notes else "")
+        + (f"Condition: {condition}\n" if condition else "")
         + "\n"
         "Tone: educational and genuinely enthusiastic — help the buyer understand "
         "why this piece is interesting, not just what it is. Lead with the most "
@@ -298,6 +300,15 @@ with tab_overview:
             "Jewels":         f"{watch['jewel_count']}J" if watch.get("jewel_count") else None,
             "Solar":          "Yes" if watch.get("solar") else None,
             "Radio Sync":     "Yes" if watch.get("radio_sync") else None,
+            "Caliber":        watch.get("caliber"),
+            "Case Code":      watch.get("case_code"),
+            "Case Shape":     watch.get("case_shape"),
+            "Bracelet Type":  watch.get("bracelet_type"),
+            "Fits Wrist":     f"up to {watch['wrist_size_cm']} cm" if watch.get("wrist_size_cm") else None,
+            "Spare Links":    str(watch["spare_links"]) if watch.get("spare_links") is not None else None,
+            "Produced":       record_fields.production(watch),
+            "Box and Papers": record_fields.BOX_PAPERS_LABELS.get(watch["box_papers"]) if watch.get("box_papers") else None,
+            "List Price":     f"\\${watch['list_price_usd']:,.2f}" if watch.get("list_price_usd") else None,
         }
         for label, value in specs.items():
             if value:
@@ -493,7 +504,7 @@ with tab_edit:
                     )
 
                 if selected and st.button("Apply selected ✓", type="primary", key="apply_lookup"):
-                    payload = dict(selected)
+                    payload = {f: v for f, v in selected.items() if v is not None}
                     if thumb_sel and thumb_sel != "— keep current —":
                         idx = [k.split("/")[-1] for k in uploaded_keys].index(thumb_sel)
                         payload["thumbnail_key"] = uploaded_keys[idx]
@@ -508,11 +519,15 @@ with tab_edit:
                     except Exception as e:
                         st.error(f"Apply failed: {e}")
 
+    def _select(col, label, choices, field):
+        opts = record_fields.options(choices, watch.get(field))
+        return col.selectbox(label, opts, index=opts.index(watch.get(field) or ""))
+
     st.divider()
     with st.form("edit_watch"):
         st.subheader("Identity")
         ec1, ec2, ec3 = st.columns(3)
-        brand      = ec1.selectbox("Brand", BRANDS, index=BRANDS.index(watch.get("brand","")) if watch.get("brand","") in BRANDS else 0)
+        brand      = _select(ec1, "Brand", BRANDS, "brand")
         collection = ec2.text_input("Collection", value=watch.get("collection",""))
         reference  = ec3.text_input("Reference", value=watch.get("reference",""))
 
@@ -528,17 +543,14 @@ with tab_edit:
         lug_width   = sc4.number_input("Lug Width (mm)",   value=float(watch.get("lug_width_mm") or 0),   step=0.5, format="%.1f")
 
         sc5, sc6, sc7, sc8 = st.columns(4)
-        mat_idx      = CASE_MATERIALS.index(watch.get("case_material","")) if watch.get("case_material","") in CASE_MATERIALS else 0
-        case_mat     = sc5.selectbox("Case Material", CASE_MATERIALS, index=mat_idx)
+        case_mat     = _select(sc5, "Case Material", CASE_MATERIALS, "case_material")
         color        = sc6.text_input("Dial Color", value=watch.get("color",""))
         solar        = sc7.checkbox("Solar", value=bool(watch.get("solar")))
         radio_sync   = sc8.checkbox("Radio Sync", value=bool(watch.get("radio_sync")))
 
         sc9, sc10, sc11 = st.columns(3)
-        crys_idx      = CRYSTAL_TYPES.index(watch.get("crystal_type","")) if watch.get("crystal_type","") in CRYSTAL_TYPES else 0
-        crystal_type  = sc9.selectbox("Crystal", CRYSTAL_TYPES, index=crys_idx)
-        brac_idx      = BRACELET_MATERIALS.index(watch.get("bracelet_material","")) if watch.get("bracelet_material","") in BRACELET_MATERIALS else 0
-        bracelet_mat  = sc10.selectbox("Bracelet Material", BRACELET_MATERIALS, index=brac_idx)
+        crystal_type  = _select(sc9, "Crystal", CRYSTAL_TYPES, "crystal_type")
+        bracelet_mat  = _select(sc10, "Bracelet Material", BRACELET_MATERIALS, "bracelet_material")
         water_res     = sc11.text_input("Water Resistance", value=watch.get("water_resistance",""), placeholder="100m, 200m, 10 bar…")
 
         sc12, sc13, sc14 = st.columns(3)
@@ -547,6 +559,8 @@ with tab_edit:
                                           help="0 for quartz. Leave 0 if not applicable.")
         power_reserve = sc14.text_input("Power Reserve", value=watch.get("power_reserve",""), placeholder="40h, 6 months, Indefinite…")
 
+        details = record_fields.inputs(watch, f"edit_{watch_id}")
+
         st.subheader("Purchase Costs")
         pc1, pc2, pc3 = st.columns(3)
         auction_jpy  = pc1.number_input("Auction JPY", value=float(watch.get("auction_price_jpy") or 0), step=100.0)
@@ -554,9 +568,9 @@ with tab_edit:
         customs_usd  = pc3.number_input("Customs USD", value=float(watch.get("customs_duty_usd") or 0), step=0.01, format="%.2f")
 
         pc4, pc5, pc6 = st.columns(3)
-        b_platform   = pc4.number_input("Buyee Platform JPY", value=float(watch.get("buyee_platform_jpy") or 500), step=100.0)
-        b_inspection = pc5.number_input("Buyee Service JPY",  value=float(watch.get("buyee_inspection_jpy") or 500), step=100.0)
-        b_domestic   = pc6.number_input("Domestic Ship JPY",  value=float(watch.get("domestic_shipping_jpy") or 900), step=100.0)
+        b_platform   = pc4.number_input("Buyee Platform JPY", value=float(watch.get("buyee_platform_jpy") or 0), step=100.0)
+        b_inspection = pc5.number_input("Buyee Service JPY",  value=float(watch.get("buyee_inspection_jpy") or 0), step=100.0)
+        b_domestic   = pc6.number_input("Domestic Ship JPY",  value=float(watch.get("domestic_shipping_jpy") or 0), step=100.0)
 
         buyee_fees_usd = st.number_input(
             "Buyee Fees USD (actual card charge)",
@@ -587,15 +601,9 @@ with tab_edit:
         notes        = st.text_area("Notes / Journal", value=watch.get("notes",""), height=100)
 
         st.subheader("Flags")
-        fl1, fl2 = st.columns(2)
-        is_personal  = fl1.checkbox("Personal piece", value=metrics.is_personal(watch),
-                                    help="Changing this adds a dated note to the Transitions history.")
-        current_status = fl2.selectbox(
-            "Status (direct override)",
-            VALID_STATUSES,
-            index=VALID_STATUSES.index(watch["current_status"]) if watch["current_status"] in VALID_STATUSES else 0,
-            help="Use Transitions tab to log stage changes with hours and notes. This is a raw override.",
-        )
+        is_personal  = st.checkbox("Personal piece", value=metrics.is_personal(watch),
+                                   help="Changing this adds a dated note to the Transitions history.")
+        st.caption("To change the status, log it in the Transitions tab.")
 
         submitted = st.form_submit_button("Save Changes", type="primary")
 
@@ -612,13 +620,13 @@ with tab_edit:
                 "jewel_count": jewel_count or None, "power_reserve": power_reserve,
                 "auction_price_jpy": auction_jpy or None, "auction_price_usd": auction_usd or None,
                 "customs_duty_usd": customs_usd or None,
-                # 0 rather than None: the API ignores None, so 0 is how these get cleared.
                 "auction_charged_usd": auction_charged, "customs_clearance_usd": clearance_usd,
                 "buyee_platform_jpy": b_platform, "buyee_inspection_jpy": b_inspection,
                 "domestic_shipping_jpy": b_domestic, "buyee_fees_usd": buyee_fees_usd or None,
                 "intl_shipping_usd": intl_ship or None, "shipment_id": shipment_id or None,
                 "total_labor_hours": labor_hrs, "notes": notes,
                 "is_personal": is_personal,
+                **details,
             }
             # Keep the rate shown on the record in step with a charge entered or cleared by hand
             if auction_charged != float(watch.get("auction_charged_usd") or 0):
@@ -626,13 +634,16 @@ with tab_edit:
                 paid = auction_charged or auction_usd
                 if auction_jpy and paid:
                     updates["fx_rate_effective"] = round(auction_jpy / paid, 2)
-            # Strip None-equivalent zeros for optional numeric fields
-            updates = {k: v for k, v in updates.items() if v != ""}
+            # Only what was edited: resending every field could rewrite old cost figures.
+            updates = record_fields.changes(updates, watch)
+            if not updates:
+                st.info("Nothing changed.")
             saved = False
             try:
-                api.update_watch(watch_id, updates)
+                if updates:
+                    api.update_watch(watch_id, updates)
                 st.cache_data.clear()
-                saved = True
+                saved = bool(updates)
             except Exception as e:
                 st.error(f"Save failed: {e}")
             if saved:
@@ -682,6 +693,15 @@ with tab_edit:
 # ── Transitions ───────────────────────────────────────────────────────────────
 
 with tab_transitions:
+    closed_id, closed = st.session_state.get("sale_closed", (None, None))
+    if closed_id == watch_id:
+        del st.session_state["sale_closed"]
+        st.success(
+            f"Sale closed at \\${closed['sale_price_usd']:,.2f}. Fees \\${closed['platform_fees_usd']:,.2f}, "
+            f"shipping \\${closed['shipping_cost_usd']:,.2f}, net profit **\\${closed['net_profit_usd']:,.2f}**. "
+            "Correct any estimate under Edit Sale Record below."
+        )
+
     if transitions:
         st.subheader("History")
         for t in sorted(transitions, key=lambda x: x.get("timestamp",""), reverse=True):
@@ -694,7 +714,7 @@ with tab_transitions:
             move = f"**{to}** (note)" if frm == to else f"{frm} → **{to}**"
             st.markdown(f"**{display_date}** &nbsp; {move}{hrs_str}")
             if t.get("notes"):
-                st.caption(t["notes"])
+                st.caption(t["notes"].replace("$", "\\$"))
             st.divider()
     else:
         st.info("No transitions logged yet.")
@@ -703,91 +723,114 @@ with tab_transitions:
     if watch["current_status"] not in ("sold", "shipped"):
         st.subheader("Close Sale")
         st.caption(
-            "Records the sale, estimates or accepts platform fees, optionally logs ad spend, "
-            "and calculates net profit — all in one step."
+            "Records the sale and its costs in one step. Fees and ads start from each platform's "
+            "usual rates; enter the actual amounts once you have the payout statement."
         )
-        with st.form("close_sale"):
-            cs1, cs2, cs3 = st.columns(3)
-            close_sale_price = cs1.number_input(
-                "Sale Price (USD) *", min_value=0.01, step=1.0, format="%.2f",
-            )
-            close_ids = fees.sale_platform_ids(cfg)
-            close_platform = cs2.selectbox(
-                "Platform", close_ids,
-                index=close_ids.index("ebay") if "ebay" in close_ids else 0,
-                format_func=lambda p: fees.platform_label(cfg, p),
-            )
-            close_sale_date = cs3.date_input("Sale Date", value=date_type.today())
+        # Not a form: the defaults follow the platform, and the profit updates as you type.
+        cs1, cs2, cs3 = st.columns(3)
+        close_sale_price = cs1.number_input(
+            "Sale Price (USD) *", value=None, min_value=0.01, step=1.0, format="%.2f",
+            key=f"close_price_{watch_id}",
+        )
+        close_ids = fees.sale_platform_ids(cfg)
+        close_platform = cs2.selectbox(
+            "Platform", close_ids,
+            index=close_ids.index("ebay") if "ebay" in close_ids else 0,
+            format_func=lambda p: fees.platform_label(cfg, p),
+            key=f"close_platform_{watch_id}",
+        )
+        close_sale_date = cs3.date_input("Sale Date", value=date_type.today(), key=f"close_date_{watch_id}")
 
-            cs4, cs5, cs6 = st.columns(3)
-            close_shipping = cs4.number_input(
-                "Shipping Paid (USD)", value=6.0, min_value=0.0, step=0.50, format="%.2f",
-            )
-            close_label_source = cs4.selectbox(
-                "Shipping Label Source",
-                SHIPPING_LABEL_SOURCES,
-                format_func=lambda s: SHIPPING_LABEL_SOURCE_LABELS.get(s, s),
-            )
-            close_fees = cs5.number_input(
-                "Platform Fees (USD)",
-                value=0.0, min_value=0.0, step=0.50, format="%.2f",
-                help="Copy from the platform's payout/fee statement after the transaction "
-                     "settles. Fees apply to the sale price plus the buyer's sales tax, which "
-                     "isn't known until then, so this is entered rather than estimated.",
-            )
-            close_hours = cs6.number_input(
-                "Hours (listing + packing)", value=0.0, min_value=0.0, step=0.25, format="%.2f",
-            )
+        rates = fees.sale_defaults(cfg, close_platform, watch)
+        ck = f"{watch_id}_{close_platform}"  # each platform keeps its own rates
+        cf1, cf2, cf3 = st.columns(3)
+        close_fee_pct = cf1.number_input(
+            "Platform fee %", 0.0, 100.0, rates["fee_pct"], step=0.1, format="%.2f", key=f"close_fee_{ck}",
+            help=f"Charged on the price plus the buyer's sales tax. The ${rates['flat']:.2f} "
+                 "per-order fee is added on top.",
+        )
+        close_tax_pct = cf2.number_input(
+            "Buyer's sales tax %", 0.0, 15.0, rates["tax_pct"], step=0.25, format="%.2f",
+            key=f"close_tax_{ck}", help="0 on platforms that don't charge fees on tax.",
+        )
+        close_fees_actual = cf3.number_input(
+            "Actual platform fee ($)", value=None, min_value=0.0, step=0.5, format="%.2f",
+            key=f"close_fee_actual_{ck}", placeholder="Estimated if blank",
+            help="From the payout statement. Replaces the estimate.",
+        )
+        ca1, ca2, ca3 = st.columns(3)
+        close_ad_pct = ca1.number_input(
+            "Ad rate %", 0.0, 100.0, rates["ad_pct"], step=0.5, format="%.1f", key=f"close_ad_{ck}",
+            help="Promoted Listings rate. Set it to 0 if the sale didn't come from an ad.",
+        )
+        close_ad_actual = ca2.number_input(
+            "Actual ad charge ($)", value=None, min_value=0.0, step=0.5, format="%.2f",
+            key=f"close_ad_actual_{ck}", placeholder="Estimated if blank",
+        )
+        close_hours = ca3.number_input(
+            "Hours (listing + packing)", 0.0, step=0.25, format="%.2f", key=f"close_hours_{watch_id}",
+        )
+        cp1, cp2 = st.columns(2)
+        close_shipping = cp1.number_input(
+            "Shipping Paid (USD)", 0.0, value=float(cfg.get("shipping_to_buyer") or 6), step=0.5,
+            format="%.2f", key=f"close_ship_{watch_id}", help="Label plus insurance, as actually paid.",
+        )
+        close_label_source = cp2.selectbox(
+            "Shipping Label Source", SHIPPING_LABEL_SOURCES,
+            format_func=lambda s: SHIPPING_LABEL_SOURCE_LABELS.get(s, s), key=f"close_label_{watch_id}",
+        )
+        ce1, ce2 = st.columns(2)
+        close_extra = ce1.number_input(
+            "Gift or surprise cost (USD)", 0.0, step=1.0, format="%.2f", key=f"close_extra_{watch_id}",
+        )
+        close_extra_notes = ce2.text_input(
+            "What was it for?", placeholder="Gift strap, partial refund…", key=f"close_extra_notes_{watch_id}",
+        )
+        close_notes = st.text_area(
+            "Notes", height=68, placeholder="Buyer location, any issues…", key=f"close_notes_{watch_id}",
+        )
 
-            cs7, cs8 = st.columns(2)
-            close_ad_spend = cs7.number_input(
-                "Ad Spend (USD)", value=0.0, min_value=0.0, step=1.0, format="%.2f",
-                help="Any promoted listing or campaign cost. Added as an advertising cost before profit calc.",
-            )
-            close_ad_notes = cs8.text_input(
-                "Ad Notes", placeholder="eBay 3-day promoted listing",
-                help="Only used if Ad Spend > 0.",
-            )
+        fee_est, ad_est = fees.sale_estimate(
+            close_sale_price or 0, close_fee_pct, rates["flat"], close_tax_pct, close_ad_pct)
+        fee_used = fee_est if close_fees_actual is None else close_fees_actual
+        ad_used = ad_est if close_ad_actual is None else close_ad_actual
+        if close_sale_price:
+            net = fees.sale_profit(watch, cfg, close_sale_price, fee_used, ad_used,
+                                   close_shipping, close_extra, close_hours)
+            cm1, cm2, cm3 = st.columns(3)
+            cm1.metric("Platform fee" + (" (estimated)" if close_fees_actual is None else ""), f"${fee_used:,.2f}")
+            cm2.metric("Ads" + (" (estimated)" if close_ad_actual is None else ""), f"${ad_used:,.2f}")
+            cm3.metric("Net profit", f"${net:,.2f}")
 
-            close_notes = st.text_area("Notes", height=60, placeholder="Buyer location, any issues…")
-
-            if st.form_submit_button("Close Sale 💰", type="primary"):
-                if not close_sale_price:
-                    st.error("Sale price is required.")
-                else:
-                    payload = {
-                        "sale_price_usd":   close_sale_price,
-                        "sale_platform":    close_platform,
-                        "sale_date":        str(close_sale_date),
-                        "event_date":       str(close_sale_date),
-                        "shipping_cost_usd": close_shipping,
-                        "shipping_label_source": close_label_source,
-                        "hours_spent":      close_hours,
-                        "notes":            close_notes,
-                        "ad_spend_usd":     close_ad_spend,
-                        "ad_notes":         close_ad_notes,
-                    }
-                    # Only send fees if user entered them (otherwise backend estimates)
-                    if close_fees > 0:
-                        payload["platform_fees_usd"] = close_fees
-
-                    try:
-                        result = api.close_sale(watch_id, payload)
-                        st.cache_data.clear()
-                        net = result.get("net_profit_usd", 0)
-                        landed = result.get("total_landed_cost_usd", 0)
-                        fees_actual = result.get("platform_fees_usd", 0)
-                        st.success(
-                            f"Sale closed.  |  "
-                            f"Sale: **${result['sale_price_usd']:.2f}**  →  "
-                            f"Fees: ${fees_actual:.2f}  ·  "
-                            f"Shipping: ${result['shipping_cost_usd']:.2f}  ·  "
-                            f"Landed: ${landed:.2f}  →  "
-                            f"**Net: ${net:.2f}**"
-                        )
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Failed: {e}")
+        if st.button("Close Sale 💰", type="primary", disabled=not close_sale_price, key="close_sale_btn"):
+            notes = [close_notes.strip()]
+            if close_fees_actual is None and fee_used:
+                notes.append(f"Platform fee ${fee_used:,.2f} is an estimate.")
+            if close_ad_actual is None and ad_used:
+                notes.append(f"Ad charge ${ad_used:,.2f} is an estimate.")
+            payload = {
+                "sale_price_usd":        close_sale_price,
+                "sale_platform":         close_platform,
+                "sale_date":             str(close_sale_date),
+                "event_date":            str(close_sale_date),
+                "platform_fees_usd":     fee_used,
+                "ad_rate_pct":           close_ad_pct,
+                "ad_spend_usd":          ad_used,
+                "ad_notes":              f"Ads at {close_ad_pct:g}%" if close_ad_actual is None else "Ad spend",
+                "shipping_cost_usd":     close_shipping,
+                "shipping_label_source": close_label_source,
+                "extra_cost_usd":        close_extra,
+                "extra_cost_notes":      close_extra_notes.strip(),
+                "hours_spent":           close_hours,
+                "notes":                 " ".join(n for n in notes if n),
+            }
+            try:
+                result = api.close_sale(watch_id, payload)
+                st.cache_data.clear()
+                st.session_state["sale_closed"] = (watch_id, result)
+                st.rerun()
+            except Exception as e:
+                st.error(f"Failed: {e}")
 
         st.divider()
 
@@ -1229,6 +1272,98 @@ with tab_listing:
 
     st.divider()
 
+    # ── eBay listing (JDM-16) ─────────────────────────────────────────────────
+    st.subheader("eBay listing")
+    st.caption(
+        "Built only from this record and what you type here. Anything missing is left out and "
+        "listed as a warning. Your private notes are never used."
+    )
+    col_form, col_preview = st.columns(2)
+    with col_form:
+        title_auto = listing.build_title(watch)
+        ebay_title = st.text_input("Title", title_auto, key=f"ebay_title_{watch_id}_{title_auto}")
+        st.caption(f"{len(ebay_title)}/{listing.TITLE_MAX} characters (eBay's limit)")
+
+        shown = [
+            s for s, label in listing.SECTIONS.items()
+            if st.checkbox(label, True, key=f"ebay_sec_{s}_{watch_id}")
+        ]
+        condition = st.text_area(
+            "Condition (buyers see this)", watch.get("condition_notes") or "", height=110,
+            key=f"ebay_condition_{watch_id}",
+            placeholder="Light hairlines on the clasp, crystal clean, keeping time…",
+        )
+        extra_specs = st.text_area(
+            "Extra specs, one per line", watch.get("listing_specs") or "", height=80,
+            key=f"ebay_extra_{watch_id}", placeholder="Beat rate: 28,800 vph\nOrigin: Made in Japan",
+        )
+        if st.button("Save condition and specs 💾", key="save_listing_text"):
+            text_changes = record_fields.changes(
+                {"condition_notes": condition.strip(), "listing_specs": extra_specs.strip()}, watch)
+            try:
+                if text_changes:
+                    api.update_watch(watch_id, text_changes)
+                    st.cache_data.clear()
+                st.success("Saved.")
+            except Exception as e:
+                st.error(f"Save failed: {e}")
+        with st.expander("Shipping, seller note and color"):
+            ship_text = st.text_area("Shipping & returns", listing.DEFAULT_SHIPPING, height=100,
+                                     key=f"ebay_ship_{watch_id}")
+            seller_text = st.text_area("Seller note", listing.DEFAULT_SELLER_NOTE, height=100,
+                                       key=f"ebay_seller_{watch_id}")
+            accent_auto = listing.accent_for(watch.get("color"))
+            accent = st.color_picker("Color (picked from the dial)", accent_auto,
+                                     key=f"ebay_accent_{watch_id}_{accent_auto}")
+
+    built = listing.build(
+        watch, hero=pitch_text, condition=condition, extra=extra_specs, shipping=ship_text,
+        seller=seller_text, sections=shown, accent=accent,
+    )
+    problems = list(dict.fromkeys(listing.title_errors(ebay_title) + built["errors"]))
+    with col_preview:
+        for problem in problems:
+            st.error(problem.replace("$", "\\$"))
+        if built["warnings"]:
+            st.warning("\n".join(f"- {w}" for w in built["warnings"]).replace("$", "\\$"))
+        st.html(built["html"])
+
+    if problems:
+        st.info("Fix the problems above to get the text to copy.")
+    else:
+        st.caption("Copy each block with the button in its corner. In eBay's description box, turn on "
+                   "Show HTML code before pasting.")
+        st.code(ebay_title, language=None, wrap_lines=True)
+        st.code(built["html"], language="html", height=110)
+
+    eb1, eb2 = st.columns(2)
+    with eb1:
+        st.markdown("**Item specifics**")
+        st.dataframe(
+            pd.DataFrame(listing.item_specifics(watch).items(), columns=["eBay field", "Value"]),
+            hide_index=True, width="stretch",
+        )
+    with eb2:
+        st.markdown("**Price**")
+        patient_price = (pricing.get("patient") or {}).get("ebay_price")
+        ask = watch.get("list_price_usd")
+        st.markdown(
+            (f"List price: **\\${ask:,.2f}**" if ask else "List price: not set (Edit tab)")
+            + (f"  \nPatient-tier suggestion: \\${patient_price:,.2f}" if patient_price else "")
+            + f"  \nAd rate in that suggestion: {breakdown.get('ad_rate_pct', 0):g}%"
+            + f"  \nShipping in that suggestion: \\${breakdown.get('shipping_to_buyer', 0):,.2f}"
+        )
+        st.markdown("**Photos, in upload order**")
+        photo_names = [pm.filename(p["key"]) for p in report.get("photos", [])]
+        st.markdown("\n".join(f"{i}. {n}" + (" (lead)" if i == 1 else "")
+                              for i, n in enumerate(photo_names, 1)) or "No photos yet.")
+        taken = {pm.stem(n) for n in photo_names}
+        gaps = [slot for slot in PHOTO_SLOTS if slot not in taken]
+        if gaps:
+            st.caption("Not taken yet: " + ", ".join(slot[3:].replace("_", " ") for slot in gaps))
+
+    st.divider()
+
     # ── Platform pricing calculator ───────────────────────────────────────────
     st.subheader("Pricing by platform")
     st.caption(
@@ -1290,20 +1425,17 @@ with tab_listing:
 
     st.divider()
 
-    # ── Listing title ─────────────────────────────────────────────────────────
-    st.subheader("Listing Title")
-    st.code(report.get("title", ""), language=None)
-
-    # ── Specs ─────────────────────────────────────────────────────────────────
-    st.subheader("Specs")
-    specs = report.get("specs", {})
-    if specs:
-        specs_df = pd.DataFrame(list(specs.items()), columns=["Field", "Value"])
-        st.dataframe(specs_df, hide_index=True, width='content')
-
-    # ── Description ───────────────────────────────────────────────────────────
-    st.subheader("Description")
-    st.code(report.get("description", ""), language=None)
+    # ── Plain text, for other platforms ───────────────────────────────────────
+    with st.expander("Plain-text listing (other platforms)"):
+        st.markdown("**Title**")
+        st.code(report.get("title", ""), language=None)
+        specs = report.get("specs", {})
+        if specs:
+            st.markdown("**Specs**")
+            st.dataframe(pd.DataFrame([(k, str(v)) for k, v in specs.items()], columns=["Field", "Value"]),
+                         hide_index=True, width="content")
+        st.markdown("**Description**")
+        st.code(report.get("description", ""), language=None)
 
 
 # ── Admin ─────────────────────────────────────────────────────────────────────
@@ -1319,12 +1451,14 @@ _ADMIN_PATCH_FIELDS = [
     "customs_duty_usd", "customs_clearance_usd", "buyee_platform_jpy", "buyee_inspection_jpy",
     "domestic_shipping_jpy", "buyee_fees_usd", "intl_shipping_usd", "shipment_id",
     "total_labor_hours", "thumbnail_key", "notes",
+    "caliber", "case_code", "box_papers", "list_price_usd", "ad_rate_pct", "condition_notes", "listing_specs",
 ]
 _ADMIN_NUMERIC_FIELDS = {
     "sale_price_usd", "platform_fees_usd", "shipping_cost_usd", "auction_price_jpy",
     "auction_price_usd", "auction_charged_usd", "fx_rate_effective", "customs_duty_usd",
     "customs_clearance_usd", "buyee_platform_jpy", "buyee_inspection_jpy",
     "domestic_shipping_jpy", "buyee_fees_usd", "intl_shipping_usd", "total_labor_hours",
+    "list_price_usd", "ad_rate_pct",
 }
 
 with tab_admin:
@@ -1363,7 +1497,7 @@ with tab_admin:
     st.caption(
         "Set any single field directly via the API — for corrections the other tabs don't "
         "cover well. Numeric-looking values are cast to numbers, true/false to booleans, "
-        "everything else stored as text."
+        "everything else stored as text. An empty value clears the field."
     )
     with st.form("admin_patch"):
         pf1, pf2 = st.columns([1, 2])

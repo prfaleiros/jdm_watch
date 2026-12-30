@@ -49,24 +49,37 @@ def get_item(pk: str, sk: str) -> dict | None:
     return _convert_decimals(item) if item else None
 
 
+def read_all(operation, **kwargs) -> list:
+    """Every item from a table.scan/table.query. DynamoDB returns at most 1 MB per call, and
+    without following LastEvaluatedKey the rest would silently go missing."""
+    items = []
+    while True:
+        resp = operation(**kwargs)
+        items += resp.get("Items", [])
+        if not resp.get("LastEvaluatedKey"):
+            return [_convert_decimals(i) for i in items]
+        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+
+
 def query_pk(pk: str, sk_prefix: str = None) -> list:
     kwargs = {"KeyConditionExpression": Key("PK").eq(pk)}
     if sk_prefix:
         kwargs["KeyConditionExpression"] &= Key("SK").begins_with(sk_prefix)
-    resp = get_table().query(**kwargs)
-    return [_convert_decimals(i) for i in resp.get("Items", [])]
+    return read_all(get_table().query, **kwargs)
 
 
 def query_gsi(index_name: str, pk_val: str) -> list:
-    resp = get_table().query(
+    return read_all(
+        get_table().query,
         IndexName=index_name,
         KeyConditionExpression=Key("GSI1PK").eq(pk_val),
     )
-    return [_convert_decimals(i) for i in resp.get("Items", [])]
 
 
 def update_fields(pk: str, sk: str, fields: dict):
+    """Set each field; a None value removes that field from the record."""
     clean = _convert_floats(fields)
+    removed = [k for k, v in fields.items() if v is None]
     expr_parts = []
     names = {}
     values = {}
@@ -76,11 +89,17 @@ def update_fields(pk: str, sk: str, fields: dict):
         expr_parts.append(f"{token} = {val_token}")
         names[token] = k
         values[val_token] = v
+    expression = "SET " + ", ".join(expr_parts) if expr_parts else ""
+    if removed:
+        names.update({f"#r{i}": k for i, k in enumerate(removed)})
+        expression += " REMOVE " + ", ".join(f"#r{i}" for i in range(len(removed)))
+    if not names:
+        return
     get_table().update_item(
         Key={"PK": pk, "SK": sk},
-        UpdateExpression="SET " + ", ".join(expr_parts),
+        UpdateExpression=expression.strip(),
         ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
+        **({"ExpressionAttributeValues": values} if values else {}),
     )
 
 

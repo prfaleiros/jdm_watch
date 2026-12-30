@@ -77,6 +77,10 @@ def watch_item(data: dict) -> dict:
         "production_month": data.get("production_month"),
         "box_papers": data.get("box_papers", ""),  # see FIELD_CHOICES
         "list_price_usd": data.get("list_price_usd"),
+        # Buyer-facing listing text. `notes` is the private journal (invoice numbers, costs)
+        # and never goes into a listing. listing_specs holds extra "Label: value" lines.
+        "condition_notes": data.get("condition_notes", ""),
+        "listing_specs": data.get("listing_specs", ""),
         # purchase costs
         "auction_price_jpy": data.get("auction_price_jpy"),
         "auction_price_usd": data.get("auction_price_usd"),

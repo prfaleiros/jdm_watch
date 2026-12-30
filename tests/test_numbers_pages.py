@@ -110,7 +110,7 @@ def test_personal_change_is_logged_with_a_date(api, change):
         next(c for c in at.checkbox if c.label == "Personal piece").check()
     next(b for b in at.button if b.label == "Save Changes").click().run()
     assert not at.exception, at.exception
-    assert api.updates[0]["is_personal"] is change
+    assert api.updates == ([{"is_personal": True}] if change else [])  # only what was edited
     if change:
         (wid, status, hours, note, day), = api.transitions
         assert (wid, status, hours, note) == ("a", "on_bench", 0, "Moved to personal") and len(day) == 10

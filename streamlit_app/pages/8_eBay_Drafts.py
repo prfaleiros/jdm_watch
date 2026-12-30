@@ -2,6 +2,7 @@ import io
 import csv
 import streamlit as st
 import api
+import listing
 from watch_picker import watch_picker
 from constants import STATUS_LABELS
 
@@ -41,45 +42,6 @@ _HEADER_ROW = [
     "Description",
     "Format",
 ]
-
-
-def _to_html(description: str) -> str:
-    """Convert the plain-text listing description to eBay-friendly HTML.
-
-    The first line is the title (already in the Title column), so it is skipped.
-    Section headers are ALL-CAPS lines; bullet lines start with '•'.
-    """
-    lines = description.split("\n")[1:]  # drop title line
-    html = []
-    in_list = False
-
-    for line in lines:
-        s = line.strip()
-        if not s:
-            if in_list:
-                html.append("</ul>")
-                in_list = False
-            continue
-        if s.startswith("•"):
-            if not in_list:
-                html.append("<ul>")
-                in_list = True
-            html.append(f"<li>{s[1:].strip()}</li>")
-        elif s == s.upper() and len(s) > 3:   # section header (ALL CAPS)
-            if in_list:
-                html.append("</ul>")
-                in_list = False
-            html.append(f"<p><b>{s}</b></p>")
-        else:
-            if in_list:
-                html.append("</ul>")
-                in_list = False
-            html.append(f"<p>{s}</p>")
-
-    if in_list:
-        html.append("</ul>")
-
-    return "".join(html)
 
 
 # ── Watch selection ───────────────────────────────────────────────────────────
@@ -124,20 +86,31 @@ if not selected_ids:
 if st.button(f"Generate CSV for {len(selected_ids)} watch(es)", type="primary"):
     data_rows = []
     errors = []
+    gaps = []
     progress = st.progress(0, text="Fetching listing data…")
 
     for i, wid in enumerate(selected_ids):
         progress.progress(i / len(selected_ids), text=f"Fetching {watch_opts[wid]}…")
         try:
+            watch = api.get_watch(wid)
             report = api.get_listing_report(wid)
         except Exception as e:
             errors.append(f"{watch_opts[wid]}: {e}")
             continue
 
-        title = report.get("title", "")
-        description_html = _to_html(report.get("description", ""))
+        # Same builder as the Watch page's Listing tab
+        title = listing.build_title(watch)
+        built = listing.build(
+            watch, hero=watch.get("feature_pitch"), condition=watch.get("condition_notes"),
+            extra=watch.get("listing_specs"),
+        )
+        problems = listing.title_errors(title) + built["errors"]
+        if problems:
+            errors.append(f"{watch_opts[wid]}: {' '.join(problems)}")
+            continue
+        gaps += [f"**{watch.get('reference') or wid}:** {w}" for w in built["warnings"]]
         patient = report.get("pricing", {}).get("patient", {})
-        price = patient.get("ebay_price", "")
+        price = watch.get("list_price_usd") or patient.get("ebay_price", "")
         photos = report.get("photos", [])
         photo_url = photos[0]["url"] if photos else ""
 
@@ -151,7 +124,7 @@ if st.button(f"Generate CSV for {len(selected_ids)} watch(es)", type="primary"):
             "1",
             photo_url,
             "",                                    # Condition ID
-            description_html,
+            built["html"],
             "FixedPrice",
         ])
 
@@ -160,6 +133,9 @@ if st.button(f"Generate CSV for {len(selected_ids)} watch(es)", type="primary"):
 
     for err in errors:
         st.error(err)
+
+    if gaps:
+        st.warning("These drafts are missing something:\n\n" + "\n".join(f"- {g}" for g in gaps))
 
     if data_rows:
         buf = io.StringIO()

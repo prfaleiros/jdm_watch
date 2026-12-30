@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 import metrics
+import record_fields
 from constants import VALID_STATUSES, STATUS_LABELS, STATUS_ORDER
 
 
@@ -22,6 +23,34 @@ def _is_url(x) -> bool:
     return isinstance(x, str) and x.startswith("http")
 
 
+_DETAILS = {"caliber": "Caliber", "case_material": "Case material", "case_shape": "Case shape",
+            "bracelet_type": "Bracelet type", "box_papers": "Box and papers",
+            "production_year": "Production year"}
+
+
+def _filter_details(df: pd.DataFrame, key: str, watches: list) -> pd.DataFrame:
+    """Multiselects for the details that at least one watch has; empty selection = no filter."""
+    # Options come from every watch, so a choice survives a status or search change.
+    found = {}
+    for field in _DETAILS:
+        values = {w.get(field) for w in watches} - {None, "", 0}
+        if values:
+            found[field] = sorted(values, key=str)
+    if not found:
+        return df
+    with st.expander("More filters"):
+        cols = st.columns(3)
+        for i, (field, values) in enumerate(found.items()):
+            chosen = cols[i % 3].multiselect(
+                _DETAILS[field], values, key=f"{key}__{field}",
+                format_func=lambda v, f=field: record_fields.BOX_PAPERS_LABELS.get(v, v)
+                if f == "box_papers" else str(v),
+            )
+            if chosen:
+                df = df[df[field].isin(chosen)]
+    return df
+
+
 def watch_picker(
     watches: list,
     key: str,
@@ -29,19 +58,21 @@ def watch_picker(
     multi: bool = False,
     default_statuses: list = None,
     status_filter: bool = True,
+    detail_filters: bool = False,
     empty_msg: str = "No watches match.",
 ) -> list:
     """Render a filterable, selectable watch table and return the selected watch_id(s).
 
     multi=False → click one row (returns [id] or []); multi=True → tick any number of rows.
-    `default_statuses` pre-sets the status filter (None = all statuses).
+    `default_statuses` pre-sets the status filter (None = all statuses). `detail_filters` adds
+    caliber, box/papers and similar filters, and needs full records.
     """
     if not watches:
         st.info(empty_msg)
         return []
 
     df = pd.DataFrame(watches)
-    for col in ("brand", "collection", "reference", "jdm_model", "current_status"):
+    for col in ("brand", "collection", "reference", "jdm_model", "current_status", "caliber", "case_code"):
         if col not in df.columns:
             df[col] = ""
         df[col] = df[col].fillna("")
@@ -52,7 +83,7 @@ def watch_picker(
     present = [s for s in VALID_STATUSES if s in set(df["current_status"])]
     fc1, fc2 = st.columns([2, 3]) if status_filter else (None, st.container())
     query = fc2.text_input(
-        "Search", key=f"{key}__q", placeholder="Search brand, collection, reference, ID…",
+        "Search", key=f"{key}__q", placeholder="Search brand, collection, reference, caliber, ID…",
         label_visibility="collapsed",
     )
     if status_filter:
@@ -66,8 +97,12 @@ def watch_picker(
     q = (query or "").strip().lower()
     if q:
         hay = (df["watch_id"].astype(str) + " " + df["brand"] + " " + df["collection"] + " "
-               + df["reference"] + " " + df["jdm_model"]).str.lower()
+               + df["reference"] + " " + df["jdm_model"] + " " + df["caliber"].astype(str) + " "
+               + df["case_code"].astype(str)).str.lower()
         df = df[hay.str.contains(q, regex=False)]
+
+    if detail_filters:
+        df = _filter_details(df, key, watches)
 
     if df.empty:
         st.info(empty_msg)

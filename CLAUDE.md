@@ -143,6 +143,23 @@ Data" — sends the full inventory+sales CSV to `claude-opus-4-5` for free-form 
 instead of canned reports; excludes `is_personal` watches from all financial calcs) ·
 `10_Ad_Campaigns.py`.
 
+**eBay listing helper (2026-12, JDM-16):** `streamlit_app/listing.py` (no Streamlit, tested) builds
+the title, HTML and item specifics for the Watch page's Listing tab and for eBay Drafts.
+- Every fact comes from a record field or typed text. A section without data is dropped with a
+  warning, never filled in. Typed text is HTML-escaped; links and contact details block copying.
+- eBay titles are limited to **80** characters (the ticket said 140). Low-priority words drop first.
+- **`notes` is the private journal** (invoice numbers, costs) and must never reach a listing or the
+  plain-text report. Buyers see `condition_notes`; `listing_specs` holds extra "Label: value" lines.
+- The plain-text listing from the API stays for other platforms.
+
+**Collector details (2026-12, JDM-06):** `streamlit_app/record_fields.py` draws the caliber, case
+code, box/papers etc. inputs for both Edit and New Watch. The Edit form saves only fields that
+differ from the record (`record_fields.changes()`), so opening and saving can't rewrite old costs.
+
+**Close Sale (2026-12, JDM-09)** isn't a Streamlit form, so defaults follow the platform and the
+profit updates live. Fee and ad charges are estimates from config rates unless the actual amount is
+entered; estimates are noted in the transition. The preview uses `costs.recalc_profit()`.
+
 **One set of numbers (2026-12):** `streamlit_app/metrics.py` (no Streamlit, tested) is the only
 place that defines business/personal, active/sold, capital, revenue, profit, days to sell and
 days in status. The App tab, Financials and `watch_picker.py` use it; don't recompute these in a
@@ -239,6 +256,10 @@ counted in a caption), not record age. Backfill existing watches with `scripts/m
 (dry-run default, `--apply` to write).
 
 ## Known gotchas
+
+- **PATCHing a field to null removes it** (`db.update_fields`, since 2026-12; it used to be ignored).
+  Don't send null for "unchanged". Table reads must go through `db.read_all()`: DynamoDB returns
+  1 MB per call and the rest would silently go missing.
 
 - **AWS profile:** always `export AWS_PROFILE=prfaleiros` before CDK/CLI commands — default
   profile has stale credentials.
