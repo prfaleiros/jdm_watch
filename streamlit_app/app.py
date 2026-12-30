@@ -77,7 +77,7 @@ show_personal = st.checkbox("Include personal pieces", value=True)
 visible = [w for w in watches if show_personal or not metrics.is_personal(w)]
 
 opened = watch_picker(
-    visible, key="inv", default_statuses=ACTIVE_STATUSES,
+    visible, key="inv", default_statuses=ACTIVE_STATUSES, detail_filters=True,
     empty_msg="No watches match the current filters.",
 )
 if opened:

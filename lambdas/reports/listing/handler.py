@@ -6,6 +6,13 @@ from pricing import forward_price
 from photos import list_photo_keys, ordered_keys
 
 
+INCLUDED = {
+    "none": "Watch only (no box or papers — typical for JDM sourcing)",
+    "box": "Watch and box (no papers)",
+    "full_set": "Watch, box and papers",
+}
+
+
 def handler(event, context):
     watch_id = event["pathParameters"]["id"]
     watch = get_item(f"W#{watch_id}", "META")
@@ -64,6 +71,7 @@ def handler(event, context):
         "Collection":       collection,
         "Reference":        reference,
         "JDM Model":        jdm_model,
+        "Caliber":          watch.get("caliber"),
         "Movement":         movement_type,
         "Jewels":           jewels_str,
         "Case Material":    material,
@@ -102,10 +110,11 @@ def handler(event, context):
     desc_lines += [
         "",
         "CONDITION:",
-        f"Pre-owned. {watch.get('notes', '')}".strip(),
+        # Not `notes`: that's the private journal, with invoice numbers and costs in it.
+        f"Pre-owned. {watch.get('condition_notes') or ''}".strip(),
         "",
         "WHAT'S INCLUDED:",
-        "• Watch only (no box or papers — typical for JDM sourcing)",
+        f"• {INCLUDED.get(watch.get('box_papers'), 'Watch')}",
         "",
         "SHIPPING:",
         "• Free USPS Ground Advantage shipping within the US",

@@ -1,6 +1,7 @@
 import streamlit as st
 import api
 import invoice_import as inv
+import record_fields
 from logger import log
 from constants import VALID_STATUSES, STATUS_LABELS, CASE_MATERIALS, CRYSTAL_TYPES, BRACELET_MATERIALS, BRANDS
 
@@ -41,6 +42,8 @@ with st.form("new_watch"):
     jewel_count   = sc13.number_input("Jewels", min_value=0, step=1, help="0 for quartz.")
     power_reserve = sc14.text_input("Power Reserve", placeholder="40h, Indefinite…")
 
+    details = record_fields.inputs({}, "new")
+
     st.subheader("Purchase Costs")
     pc1, pc2, pc3 = st.columns(3)
     auction_jpy = pc1.number_input("Auction JPY *", min_value=0.0, step=100.0)
@@ -73,7 +76,7 @@ with st.form("new_watch"):
         format_func=lambda s: STATUS_LABELS.get(s, s),
     )
     is_personal = fl2.checkbox("Personal piece (not for sale)")
-    notes = st.text_area("Notes", height=80, placeholder="Condition notes, sourcing details…")
+    notes = st.text_area("Notes", height=80, placeholder="Private: sourcing details, costs, bench work…")
 
     submitted = st.form_submit_button("Create Watch", type="primary")
 
@@ -127,6 +130,7 @@ if submitted:
         "current_status": current_status,
         "is_personal": is_personal,
         "notes": notes,
+        **details,
     }
 
     dupes = _duplicates(payload)

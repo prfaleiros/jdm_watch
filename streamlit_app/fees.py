@@ -15,7 +15,8 @@ _SHARED = Path(__file__).resolve().parents[1] / "lambdas" / "shared" / "python"
 if str(_SHARED) not in sys.path:
     sys.path.append(str(_SHARED))
 
-import pricing as _p  # noqa: E402  (path set up above)
+import costs as _c  # noqa: E402  (path set up above)
+import pricing as _p  # noqa: E402
 
 import api  # noqa: E402
 
@@ -126,3 +127,40 @@ def forward_price(watch: dict, cfg: dict, tax_pct: float, ad_pct: float,
         "sales_tax_pct": tax_pct, "ad_rate_pct": ad_pct,
         "shipping_usd": shipping, "min_profit_usd": min_profit,
     })
+
+
+def sale_defaults(cfg: dict, pid: str, watch: dict) -> dict:
+    """Prefilled rates for the Close Sale form; zeros for platforms without a config block."""
+    p = platforms(cfg).get(pid)
+    if not p:
+        return {"fee_pct": 0.0, "flat": 0.0, "tax_pct": 0.0, "ad_pct": 0.0}
+    ad = watch.get("ad_rate_pct")
+    return {
+        "fee_pct": float(p["fee_rate"] * 100),
+        "flat": float(p["fee_flat"]),
+        "tax_pct": default_tax_pct(cfg) if p["fee_on_tax"] else 0.0,
+        "ad_pct": (float(ad) if ad is not None else default_ad_pct(cfg)) if p["supports_ads"] else 0.0,
+    }
+
+
+def sale_estimate(price: float, fee_pct: float, flat: float, tax_pct: float, ad_pct: float) -> tuple:
+    """(platform fee, ad charge) in USD, by the same formula as the price suggestions."""
+    price_d, pct = Decimal(str(price)), Decimal(100)
+    p = {"fee_rate": Decimal(str(fee_pct)) / pct, "fee_flat": Decimal(str(flat)),
+         "fee_on_tax": True, "supports_ads": False}
+    fee = _p.fee_at_price(p, price_d, Decimal(str(tax_pct)) / pct, Decimal(0)) if price_d else Decimal(0)
+    return _p._q(fee), _p._q(price_d * Decimal(str(ad_pct)) / pct)
+
+
+def sale_profit(watch: dict, cfg: dict, price: float, platform_fees: float, ads: float,
+                shipping: float, extra: float, hours: float):
+    """Net profit the backend will record for this sale (same costs.py functions)."""
+    return _c.recalc_profit({
+        **watch,
+        "sale_price_usd": price,
+        "platform_fees_usd": platform_fees,
+        "shipping_cost_usd": shipping,
+        "total_landed_cost_usd": _c.recalc_landed(watch),
+        "total_additional_costs_usd": _c._safe_float(watch.get("total_additional_costs_usd")) + ads + extra,
+        "total_labor_hours": _c._safe_float(watch.get("total_labor_hours")) + hours,
+    }, cfg)
